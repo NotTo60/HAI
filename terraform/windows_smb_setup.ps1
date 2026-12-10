@@ -29,6 +29,11 @@ try {
         throw "Failed to start LanmanServer service"
     }
 
+    # WARNING: TEST-ONLY INSECURE SMB SETTINGS.
+    # The settings below enable SMB1, turn off SMB signing, and allow null
+    # sessions so disposable CI instances can be probed. Do not run this
+    # script on any host that is not a short-lived test VM.
+
     # 3. Enable SMB2 and SMB3 (enable SMB1 for compatibility)
     Write-Log "Configuring SMB protocols..."
     Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force
