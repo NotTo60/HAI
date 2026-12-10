@@ -29,22 +29,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Debug secrets availability
-        run: |
-          echo "=== SECRETS DEBUG ==="
-          if [ -n "${{ secrets.AWS_ACCESS_KEY_ID }}" ]; then
-            echo "✅ AWS_ACCESS_KEY_ID is available (length: ${#AWS_ACCESS_KEY_ID})"
-          else
-            echo "❌ AWS_ACCESS_KEY_ID is NOT available"
-          fi
-          
-          if [ -n "${{ secrets.AWS_SECRET_ACCESS_KEY }}" ]; then
-            echo "✅ AWS_SECRET_ACCESS_KEY is available (length: ${#AWS_SECRET_ACCESS_KEY})"
-          else
-            echo "❌ AWS_SECRET_ACCESS_KEY is NOT available"
-          fi
-          echo "=== END SECRETS DEBUG ==="
-
       - name: Ensure SSH key exists for Terraform
         run: |
           if [ ! -f terraform/id_rsa.pub ]; then
@@ -162,6 +146,13 @@ jobs:
           echo "=== STARTING TERRAFORM ==="
           cd terraform
           echo "Changed to terraform directory: $(pwd)"
+          # Per-run Administrator password. The repo has no password default.
+          WIN_PASS="Aa1$(openssl rand -hex 16)"
+          echo "::add-mask::${WIN_PASS}"
+          umask 077
+          printf '%s' "$WIN_PASS" > windows_admin_password.txt
+          export TF_VAR_windows_password="$WIN_PASS"
+          unset WIN_PASS
           terraform init
           terraform apply -auto-approve -var="workflow_run_id=${{ github.run_id }}"
 
@@ -195,15 +186,28 @@ jobs:
           echo "username=$(terraform output -raw linux_ssh_user)" >> $GITHUB_OUTPUT
           echo "Detected Linux username: $(terraform output -raw linux_ssh_user)"
 
-      - name: Upload SSH keys as artifacts
+      - name: Encrypt SSH keys for downstream jobs
+        env:
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          # Passphrase is sha256(AWS secret + this run id). Mask it so a failed
+          # command cannot print the key that protects the artifact.
+          PASSPHRASE="$(printf '%s' "${AWS_SECRET_ACCESS_KEY}${GITHUB_RUN_ID}" | sha256sum | awk '{print $1}')"
+          echo "::add-mask::${PASSPHRASE}"
+          export PASSPHRASE
+          tar -C terraform -cf - \
+            ec2_user_rsa ec2_user_rsa.pub \
+            windows_rsa windows_rsa.pub \
+            windows_admin_password.txt \
+            | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PASSPHRASE -out ssh_keys.tar.enc
+          unset PASSPHRASE
+
+      - name: Upload encrypted SSH keys
         uses: actions/upload-artifact@v4
         with:
           name: ssh_keys
-          path: |
-            terraform/ec2_user_rsa
-            terraform/ec2_user_rsa.pub
-            terraform/windows_rsa
-            terraform/windows_rsa.pub
+          path: ssh_keys.tar.enc
+          retention-days: 1
 
       - name: Retrieve Windows administrator password
         run: |
@@ -224,8 +228,6 @@ jobs:
             # Debug: Check key format
             echo "=== KEY DEBUG INFO ==="
             echo "Key file size: $(wc -c < terraform/windows_rsa) bytes"
-            echo "Key file first line: $(head -1 terraform/windows_rsa)"
-            echo "Key file last line: $(tail -1 terraform/windows_rsa)"
             echo "=== END KEY DEBUG ==="
             
             # Try to retrieve password data with retries
@@ -268,7 +270,8 @@ jobs:
                 WIN_AUTH_DATA=$(echo "$PASSWORD_DATA" | base64 -d | openssl rsautl -decrypt -inkey terraform/windows_rsa 2>/dev/null || echo "DECRYPTION_FAILED")
               fi
               if [ "$WIN_AUTH_DATA" != "DECRYPTION_FAILED" ]; then
-                echo "✅ WINDOWS ADMINISTRATOR PASSWORD: $WIN_AUTH_DATA"
+                echo "::add-mask::${WIN_AUTH_DATA}"
+                echo "✅ Windows administrator password decrypted"
                 echo "Instance ID: $WINDOWS_INSTANCE_ID"
                 echo "IP Address: $(aws ec2 describe-instances --instance-ids $WINDOWS_INSTANCE_ID --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)"
                 echo "$WIN_AUTH_DATA" > temp_auth.txt

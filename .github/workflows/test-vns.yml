@@ -32,15 +32,26 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      - name: Download SSH keys
+      - name: Download encrypted SSH keys
         uses: actions/download-artifact@v4
         with:
           name: ssh_keys
+          path: ${{ github.workspace }}
 
-      - name: Set SSH key permissions
+      - name: Decrypt SSH keys
+        env:
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         run: |
-          chmod 600 ec2_user_rsa
-          chmod 600 windows_rsa
+          PASSPHRASE="$(printf '%s' "${AWS_SECRET_ACCESS_KEY}${GITHUB_RUN_ID}" | sha256sum | awk '{print $1}')"
+          echo "::add-mask::${PASSPHRASE}"
+          export PASSPHRASE
+          openssl enc -d -aes-256-cbc -pbkdf2 -salt -pass env:PASSPHRASE -in ssh_keys.tar.enc -out ssh_keys.tar
+          unset PASSPHRASE
+          tar -xf ssh_keys.tar
+          rm -f ssh_keys.tar ssh_keys.tar.enc
+          chmod 600 ec2_user_rsa windows_rsa
+          # This job decrypts the EC2 password itself and does not need the user_data password.
+          rm -f windows_admin_password.txt
           echo "SSH key permissions set"
 
       - name: Debug Windows administrator password
@@ -64,9 +75,6 @@ jobs:
             # Print private key fingerprint
             echo "Private key fingerprint (windows_rsa):"
             ssh-keygen -lf windows_rsa || echo "(ssh-keygen not available or key missing)"
-            # Print first and last lines of key for sanity check
-            echo "Key file first line: $(head -1 windows_rsa)"
-            echo "Key file last line: $(tail -1 windows_rsa)"
             # Check if instance is new (launched within last 30 minutes)
             LAUNCH_EPOCH=$(date -d "$INSTANCE_LAUNCH_TIME" +%s)
             NOW_EPOCH=$(date -u +%s)
@@ -123,7 +131,8 @@ jobs:
               fi
               
               if [ "$WIN_AUTH_DATA" != "DECRYPTION_FAILED" ]; then
-                echo "✅ WINDOWS ADMINISTRATOR PASSWORD: $WIN_AUTH_DATA"
+                echo "::add-mask::${WIN_AUTH_DATA}"
+                echo "✅ Windows administrator password decrypted"
                 echo "Instance ID: $WINDOWS_INSTANCE_ID"
                 echo "IP Address: ${{ inputs.windows_ip }}"
                 

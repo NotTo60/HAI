@@ -24,7 +24,7 @@ Write-Host "Script arguments: TargetIP=$TargetIP, Password=(masked), Domain=(def
 if ($Password) {
     # Clean the password by removing null bytes and other non-printable characters
     $cleanPassword = $Password -replace "`0", "" -replace "[^\x20-\x7E]", ""
-    Write-Host "Password (clear): $cleanPassword (length: $($cleanPassword.Length)) [CI DEBUG: DO NOT USE IN PRODUCTION]"
+    Write-Host "Password is set (length: $($cleanPassword.Length))"
     $Password = $cleanPassword
 }
 Write-Host "=== END DEBUG SECTION ==="
@@ -159,7 +159,7 @@ if (-not $shareAccessible) {
         Write-Host "[DEBUG] Using connection parameters:"
         Write-Host "  Host: $TargetIP"
         Write-Host "  User: Administrator"
-        Write-Host "  Password: $Password  (from previous step 'DEBUG WINDOWS ADMINISTRATOR PASSWORD', length: $($Password.Length)) [CI DEBUG: DO NOT USE IN PRODUCTION]"
+        Write-Host "  Password is set (length: $($Password.Length))"
         Write-Host "  Domain: (default/empty)"
         Write-Host "[DEBUG] Full command: New-PSSession -ComputerName $TargetIP -Credential <credential>"
         try {

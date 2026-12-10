@@ -21,9 +21,13 @@ def build_server_entry(prefix, method, os_type):
         password = None
         ssh_key = ssh_key_path
     else:
-        # For Windows, use the known password set by Terraform
+        # Windows password is the per-run value passed as TF_VAR_windows_password.
         if prefix == "WINDOWS":
-            password = "TemporaryPassword123!"  # Password set by Terraform user_data
+            password = os.environ.get("TEST_WINDOWS_PASS")
+            if not password:
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    pytest.fail("TEST_WINDOWS_PASS is not set")
+                pytest.skip("TEST_WINDOWS_PASS is not set")
         else:
             password = os.environ[f"TEST_{prefix}_PASS"]
         ssh_key = None
@@ -49,7 +53,6 @@ def build_server_entry(prefix, method, os_type):
 
 required_envs = [
     "TEST_LINUX_USER", "TEST_LINUX_SSH_KEY",  # IP comes from CI workflow, not secrets
-    # TEST_WINDOWS_PASS no longer needed - password is set by Terraform to "TemporaryPassword123!"
 ]
 
 ftp_envs = ["TEST_FTP_HOST", "TEST_FTP_USER", "TEST_FTP_PASS"]

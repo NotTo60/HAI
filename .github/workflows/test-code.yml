@@ -30,10 +30,24 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Download SSH keys
+      - name: Download encrypted SSH keys
         uses: actions/download-artifact@v4
         with:
           name: ssh_keys
+          path: ${{ github.workspace }}
+
+      - name: Decrypt SSH keys
+        env:
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          PASSPHRASE="$(printf '%s' "${AWS_SECRET_ACCESS_KEY}${GITHUB_RUN_ID}" | sha256sum | awk '{print $1}')"
+          echo "::add-mask::${PASSPHRASE}"
+          export PASSPHRASE
+          openssl enc -d -aes-256-cbc -pbkdf2 -salt -pass env:PASSPHRASE -in ssh_keys.tar.enc -out ssh_keys.tar
+          unset PASSPHRASE
+          tar -xf ssh_keys.tar
+          rm -f ssh_keys.tar ssh_keys.tar.enc
+          chmod 600 ec2_user_rsa windows_rsa windows_admin_password.txt
 
       - name: Run application tests
         working-directory: ${{ github.workspace }}
@@ -42,10 +56,16 @@ jobs:
           TEST_LINUX_HOST: ${{ inputs.linux_ip }}
           TEST_LINUX_USER: ${{ inputs.detected_username }}
           TEST_LINUX_SSH_KEY: ${{ github.workspace }}/ec2_user_rsa
-          # Windows credentials - password is set by Terraform to "TemporaryPassword123!"
           TEST_WINDOWS_HOST: ${{ inputs.windows_ip }}
           TEST_WINDOWS_USER: Administrator
         run: |
+          if [ -f windows_admin_password.txt ]; then
+            TEST_WINDOWS_PASS="$(cat windows_admin_password.txt)"
+            echo "::add-mask::${TEST_WINDOWS_PASS}"
+            export TEST_WINDOWS_PASS
+            rm -f windows_admin_password.txt
+          fi
+
           # Debug information before installation
           echo "=== PRE-INSTALLATION DEBUG ==="
           echo "Python version: $(python --version)"
