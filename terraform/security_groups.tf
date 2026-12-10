@@ -5,25 +5,25 @@ resource "aws_security_group" "main" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # SSH
+    cidr_blocks = var.allowed_ingress_cidrs # SSH
   }
   ingress {
     from_port   = 3389
     to_port     = 3389
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # RDP
+    cidr_blocks = var.allowed_ingress_cidrs # RDP
   }
   ingress {
     from_port   = 445
     to_port     = 445
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # SMB
+    cidr_blocks = var.allowed_ingress_cidrs # SMB
   }
   ingress {
     from_port   = 5985
     to_port     = 5986
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # WinRM
+    cidr_blocks = var.allowed_ingress_cidrs # WinRM
   }
   egress {
     from_port   = 0

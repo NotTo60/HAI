@@ -153,6 +153,13 @@ jobs:
           printf '%s' "$WIN_PASS" > windows_admin_password.txt
           export TF_VAR_windows_password="$WIN_PASS"
           unset WIN_PASS
+          RUNNER_IP="$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')"
+          if ! [[ "$RUNNER_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "Failed to detect the runner public IP; refusing to open ingress."
+            exit 1
+          fi
+          export TF_VAR_allowed_ingress_cidrs="[\"${RUNNER_IP}/32\"]"
+          echo "Restricting SSH, RDP, SMB, and WinRM to ${RUNNER_IP}/32"
           terraform init
           terraform apply -auto-approve -var="workflow_run_id=${{ github.run_id }}"
 
