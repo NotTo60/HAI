@@ -5,15 +5,28 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   provision-infra:
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/provision-infra.yml
-    secrets: inherit
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
   test-vns:
     needs: provision-infra
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/test-vns.yml
-    secrets: inherit
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
     with:
       linux_ip: ${{ needs.provision-infra.outputs.linux_ip }}
       windows_ip: ${{ needs.provision-infra.outputs.windows_ip }}
@@ -21,8 +34,13 @@ jobs:
 
   test-code:
     needs: [provision-infra, test-vns]
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/test-code.yml
-    secrets: inherit
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
     with:
       linux_ip: ${{ needs.provision-infra.outputs.linux_ip }}
       windows_ip: ${{ needs.provision-infra.outputs.windows_ip }}
@@ -32,4 +50,6 @@ jobs:
     needs: [provision-infra, test-vns, test-code]
     if: always()
     uses: ./.github/workflows/cleanup.yml
-    secrets: inherit
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
