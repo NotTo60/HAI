@@ -15,16 +15,19 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
 jobs:
   cleanup:
     name: Cleanup Infrastructure
     runs-on: ubuntu-latest
     if: always()
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup AWS CLI
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -41,16 +44,10 @@ jobs:
       - name: Get current workflow run ID
         id: workflow_run
         run: |
-          # Get the run ID from the triggering workflow
-          if [ "${{ github.event.workflow_run.id }}" != "" ]; then
-            echo "run_id=${{ github.event.workflow_run.id }}" >> $GITHUB_OUTPUT
-            echo "workflow_name=${{ github.event.workflow_run.name }}" >> $GITHUB_OUTPUT
-            echo "Triggering workflow run ID: ${{ github.event.workflow_run.id }}"
-          else
-            echo "run_id=${{ github.run_id }}" >> $GITHUB_OUTPUT
-            echo "workflow_name=${{ github.workflow }}" >> $GITHUB_OUTPUT
-            echo "Current workflow run ID: ${{ github.run_id }}"
-          fi
+          # This workflow is only workflow_call or workflow_dispatch.
+          # GITHUB_RUN_ID is the caller run when invoked with workflow_call.
+          echo "run_id=${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Current workflow run ID: ${GITHUB_RUN_ID}"
 
       - name: Wait before cleanup operations
         run: |
