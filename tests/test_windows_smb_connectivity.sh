@@ -6,6 +6,10 @@
 TARGET_IP="$1"
 WINDOWS_PASSWORD="$2"
 
+if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "${WINDOWS_PASSWORD:-}" ]; then
+    echo "::add-mask::${WINDOWS_PASSWORD}"
+fi
+
 echo "[DEBUG] Using TARGET_IP: $TARGET_IP"
 if [ -z "$TARGET_IP" ]; then
     echo "ERROR: TARGET_IP is not set!"
@@ -13,12 +17,27 @@ if [ -z "$TARGET_IP" ]; then
 fi
 
 # Helper for running smbclient with timeout and error handling
+command_contains_secret() {
+    local cmd="$1"
+    if [ -n "${WINDOWS_PASSWORD:-}" ] && [[ "$cmd" == *"$WINDOWS_PASSWORD"* ]]; then
+        return 0
+    fi
+    if [ -n "${CLEAN_PASSWORD:-}" ] && [[ "$cmd" == *"$CLEAN_PASSWORD"* ]]; then
+        return 0
+    fi
+    return 1
+}
+
 echo_and_run() {
     # $1 = description, $2 = command
     desc="$1"
     cmd="$2"
     echo "[DEBUG] $desc"
-    echo "[DEBUG] Running: $cmd"
+    if command_contains_secret "$cmd"; then
+        echo "[DEBUG] Running: (command hidden; it includes the Administrator password)"
+    else
+        echo "[DEBUG] Running: $cmd"
+    fi
     eval "$cmd"
     rc=$?
     if [ $rc -eq 124 ]; then
@@ -152,7 +171,10 @@ else
                 echo "  User: Administrator"
                 CLEAN_PASSWORD=$(echo "$WINDOWS_PASSWORD" | tr -d '\0' | tr -cd '[:print:]')
                 pwlen=${#CLEAN_PASSWORD}
-                echo "  Password: $CLEAN_PASSWORD (from previous step 'DEBUG WINDOWS ADMINISTRATOR PASSWORD', length: $pwlen) [CI DEBUG: DO NOT USE IN PRODUCTION]"
+                if [ -n "${GITHUB_ACTIONS:-}" ] && [ -n "$CLEAN_PASSWORD" ]; then
+                    echo "::add-mask::${CLEAN_PASSWORD}"
+                fi
+                echo "  Administrator password is set (length: $pwlen)"
                 echo "  Domain: (default/empty)"
                 echo_and_run "Administrator enumeration (with password)" "timeout 20s smbclient -L //${TARGET_IP}/ -U \"Administrator%$CLEAN_PASSWORD\" -W . -d 3 2>&1 > /tmp/smb_admin_auth.txt"
                 # Always print output, even if timeout or error

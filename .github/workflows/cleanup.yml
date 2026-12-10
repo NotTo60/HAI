@@ -23,22 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Debug secrets availability
-        run: |
-          echo "=== SECRETS DEBUG ==="
-          if [ -n "${{ secrets.AWS_ACCESS_KEY_ID }}" ]; then
-            echo "✅ AWS_ACCESS_KEY_ID is available (length: ${#AWS_ACCESS_KEY_ID})"
-          else
-            echo "❌ AWS_ACCESS_KEY_ID is NOT available"
-          fi
-          
-          if [ -n "${{ secrets.AWS_SECRET_ACCESS_KEY }}" ]; then
-            echo "✅ AWS_SECRET_ACCESS_KEY is available (length: ${#AWS_SECRET_ACCESS_KEY})"
-          else
-            echo "❌ AWS_SECRET_ACCESS_KEY is NOT available"
-          fi
-          echo "=== END SECRETS DEBUG ==="
-
       - name: Setup AWS CLI
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -73,7 +57,6 @@ jobs:
           echo "=== WAITING BEFORE CLEANUP OPERATIONS ==="
           echo "Waiting 10 minutes to ensure all resources are properly terminated..."
           echo "This helps prevent cleanup failures due to resource dependencies."
-          echo "SSH keys have been uploaded as artifacts and are available for download."
           sleep 600
           echo "Cleanup wait period completed."
 

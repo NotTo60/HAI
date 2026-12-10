@@ -29,10 +29,9 @@ variable "instance_type_windows" {
 }
 
 variable "windows_password" {
-  description = "Password for Windows Administrator user"
+  description = "Password for the Windows Administrator user. Set TF_VAR_windows_password. Do not commit a value."
   type        = string
   sensitive   = true
-  default     = "TemporaryPassword123!"  # Default password if not provided
 }
 
 variable "workflow_run_id" {

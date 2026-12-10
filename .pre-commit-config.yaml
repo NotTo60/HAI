@@ -8,5 +8,4 @@ repos:
           (?x)(
             tests?/.*         # Exclude all test files/folders
             |.*test_password.* # Exclude lines with 'test_password'
-            |.*TemporaryPassword123!.* # Exclude your known test password
           ) 
