@@ -24,6 +24,7 @@ class TunnelBuilder:
                 ssh_key=server.ssh_key,
                 timeout=config.get("timeout", DEFAULT_TIMEOUT),
                 client_id=config.get("client_id"),
+                known_hosts=config.get("known_hosts"),
             )
         elif method == "smb":
             conn = SMBConnector(
