@@ -6,5 +6,5 @@ ssh:
   allow_agent: true          # Use SSH agent for authentication
   look_for_keys: true        # Look for SSH keys in default locations
   compress: true             # Enable SSH compression
-  missing_host_key_policy: autoadd  # Policy for unknown host keys
+  missing_host_key_policy: reject  # Unknown host keys are rejected, never auto-added. Extra file: known_hosts argument or HAI_SSH_KNOWN_HOSTS
   client_id: HAI-Client      # Custom client identifier for Paramiko 

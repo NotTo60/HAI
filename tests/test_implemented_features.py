@@ -43,6 +43,7 @@ class TestConnectorImplementations:
         assert connector.port == 22
         assert connector.user == "test-user"
         assert connector.password == "test-pass"
+        assert connector.known_hosts is None
     
     def test_smb_connector_creation(self):
         """Test SMB connector can be created."""

@@ -229,7 +229,7 @@ ssh:
   allow_agent: true          # Use SSH agent for authentication
   look_for_keys: true        # Look for SSH keys in default locations
   compress: true             # Enable SSH compression
-  missing_host_key_policy: autoadd  # Policy for unknown host keys
+  missing_host_key_policy: reject  # Unknown host keys are rejected, never auto-added. Extra file: known_hosts argument or HAI_SSH_KNOWN_HOSTS
   client_id: HAI-Client      # Custom client identifier for Paramiko
 ```
 
@@ -713,6 +713,7 @@ ssh.disconnect()
 
 - The class method will instantiate the connector, connect, and return the connected instance.
 - The instance method gives you more control if you want to set more attributes before connecting.
+- SSH host keys are verified. `SSHConnector` loads the system `known_hosts` file and rejects unknown hosts. Pass `known_hosts="/path/to/known_hosts"` or set `HAI_SSH_KNOWN_HOSTS` to trust an additional file. Unknown host keys are not added automatically.
 
 This pattern works for all connectors:
 - `SSHConnector.connect_cls(...)`
