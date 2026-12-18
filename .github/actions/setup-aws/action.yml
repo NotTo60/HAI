@@ -1,0 +1,72 @@
+name: Setup AWS credentials
+description: >-
+  Configure AWS with OIDC (role-to-assume) or static access keys.
+  When neither is set, the action succeeds and reports configured=false
+  so missing credentials do not fail CI.
+
+inputs:
+  role-to-assume:
+    description: IAM role ARN for GitHub OIDC. Leave empty to use access keys.
+    required: false
+    default: ""
+  aws-access-key-id:
+    description: Static access key id. Used only when role-to-assume is empty.
+    required: false
+    default: ""
+  aws-secret-access-key:
+    description: Static secret access key. Used only when role-to-assume is empty.
+    required: false
+    default: ""
+  aws-region:
+    description: AWS region
+    required: false
+    default: us-east-1
+
+outputs:
+  configured:
+    description: "true when credentials were configured"
+    value: ${{ steps.status.outputs.configured }}
+  method:
+    description: oidc, keys, or none
+    value: ${{ steps.status.outputs.method }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect AWS credential method
+      id: status
+      shell: bash
+      env:
+        ROLE: ${{ inputs.role-to-assume }}
+        KEY_ID: ${{ inputs.aws-access-key-id }}
+        SECRET: ${{ inputs.aws-secret-access-key }}
+      run: |
+        set -euo pipefail
+        if [ -n "${ROLE}" ]; then
+          echo "method=oidc" >> "$GITHUB_OUTPUT"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "Using AWS OIDC role-to-assume."
+        elif [ -n "${KEY_ID}" ] && [ -n "${SECRET}" ]; then
+          echo "method=keys" >> "$GITHUB_OUTPUT"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "Using AWS access keys."
+        else
+          echo "method=none" >> "$GITHUB_OUTPUT"
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          echo "No AWS_ROLE_TO_ASSUME or access key pair is configured."
+        fi
+
+    - name: Configure AWS credentials via OIDC
+      if: steps.status.outputs.method == 'oidc'
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Configure AWS credentials via access keys
+      if: steps.status.outputs.method == 'keys'
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      with:
+        aws-access-key-id: ${{ inputs.aws-access-key-id }}
+        aws-secret-access-key: ${{ inputs.aws-secret-access-key }}
+        aws-region: ${{ inputs.aws-region }}

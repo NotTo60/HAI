@@ -14,14 +14,14 @@ import argparse
 import json
 import sys
 
-from core.threaded_operations import (
+from hai.core.threaded_operations import (
     run_command_on_servers,
     run_commands_on_servers,
     upload_file_to_servers,
     download_file_from_servers
 )
-from core.server_schema import ServerEntry
-from utils.constants import DEFAULT_MAX_WORKERS, DEFAULT_TIMEOUT, MAX_OUTPUT_LENGTH
+from hai.core.server_schema import ServerEntry
+from hai.utils.constants import DEFAULT_MAX_WORKERS, DEFAULT_TIMEOUT, MAX_OUTPUT_LENGTH
 
 def load_servers(servers_file="servers/servers.json"):
     """Load servers from JSON file."""

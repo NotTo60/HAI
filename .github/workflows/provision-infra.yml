@@ -14,18 +14,22 @@ on:
         value: ${{ jobs.provision-infra.outputs.detected_username }}
     secrets:
       AWS_ACCESS_KEY_ID:
-        required: true
+        required: false
       AWS_SECRET_ACCESS_KEY:
-        required: true
+        required: false
+      AWS_ROLE_TO_ASSUME:
+        required: false
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   provision-infra:
     name: Provision Infrastructure
     permissions:
       contents: read
+      id-token: write
       actions: write
     runs-on: ubuntu-latest
     outputs:
@@ -71,25 +75,36 @@ jobs:
           echo $PATH
           echo "=== END VERIFICATION ==="
 
-      - name: Setup AWS CLI
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - name: Setup AWS credentials
+        id: aws
+        uses: ./.github/actions/setup-aws
         with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
+      - name: Record whether AWS credentials were configured
+        if: steps.aws.outputs.configured != 'true'
+        run: |
+          echo "AWS_SKIP=true" >> "$GITHUB_ENV"
+          echo "No AWS_ROLE_TO_ASSUME or access key pair is configured. Later AWS steps are skipped."
+
       - name: Validate AWS Credentials
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "Validating AWS credentials..."
           aws sts get-caller-identity
           echo "AWS credentials are valid!"
 
       - name: Remove existing AWS key pairs if present
+        if: env.AWS_SKIP != 'true'
         run: |
           aws ec2 delete-key-pair --key-name hai-ci-ec2-user-key || true
           aws ec2 delete-key-pair --key-name hai-ci-windows-key || true
 
       - name: Clean up conflicting subnets
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "Checking for existing subnets that might conflict..."
           # Get VPC ID
@@ -140,6 +155,7 @@ jobs:
           fi
 
       - name: Terraform Init and Apply
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TERRAFORM EXECUTION DEBUG ==="
           echo "Current directory: $(pwd)"
@@ -170,6 +186,7 @@ jobs:
           terraform apply -auto-approve -var="workflow_run_id=${{ github.run_id }}"
 
       - name: Output VM IPs
+        if: env.AWS_SKIP != 'true'
         id: tf_outputs
         run: |
           echo "=== TERRAFORM OUTPUT DEBUG ==="
@@ -187,12 +204,14 @@ jobs:
           echo "Windows instance created with IP: $(terraform output -raw windows_ip)"
 
       - name: Wait for instances to be ready
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "Waiting for instances to be ready..."
           sleep 60
           echo "Instances should be ready now"
 
       - name: Detect Linux username
+        if: env.AWS_SKIP != 'true'
         id: detect_username
         run: |
           cd terraform
@@ -200,6 +219,7 @@ jobs:
           echo "Detected Linux username: $(terraform output -raw linux_ssh_user)"
 
       - name: Encrypt SSH keys for downstream jobs
+        if: env.AWS_SKIP != 'true'
         env:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         run: |
@@ -216,6 +236,7 @@ jobs:
           unset PASSPHRASE
 
       - name: Upload encrypted SSH keys
+        if: env.AWS_SKIP != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ssh_keys
@@ -223,6 +244,7 @@ jobs:
           retention-days: 1
 
       - name: Retrieve Windows administrator password
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== RETRIEVING WINDOWS ADMINISTRATOR PASSWORD ==="
           

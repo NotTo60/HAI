@@ -17,26 +17,38 @@ on:
         required: false
       AWS_SECRET_ACCESS_KEY:
         required: false
+      AWS_ROLE_TO_ASSUME:
+        required: false
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   test-vns:
     name: Test Virtual Network Services
     permissions:
       contents: read
+      id-token: write
       actions: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup AWS CLI
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - name: Setup AWS credentials
+        id: aws
+        uses: ./.github/actions/setup-aws
         with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
+
+      - name: Record whether AWS credentials were configured
+        if: steps.aws.outputs.configured != 'true'
+        run: |
+          echo "AWS_SKIP=true" >> "$GITHUB_ENV"
+          echo "No AWS_ROLE_TO_ASSUME or access key pair is configured. Later AWS steps are skipped."
 
       - name: Download encrypted SSH keys
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -56,14 +68,30 @@ jobs:
           tar -xf ssh_keys.tar
           rm -f ssh_keys.tar ssh_keys.tar.enc
           chmod 600 ec2_user_rsa windows_rsa
-          # This job decrypts the EC2 password itself and does not need the user_data password.
-          rm -f windows_admin_password.txt
+          # Keep windows_admin_password.txt. user_data Set-LocalUser replaces the
+          # password returned by ec2 get-password-data, so SMB and RDP use this file.
           echo "SSH key permissions set"
 
       - name: Debug Windows administrator password
         run: |
           echo "=== DEBUG WINDOWS ADMINISTRATOR PASSWORD ==="
-          
+          if [ -s windows_admin_password.txt ]; then
+            WIN_AUTH_DATA="$(cat windows_admin_password.txt)"
+            echo "::add-mask::${WIN_AUTH_DATA}"
+            umask 077
+            printf '%s' "$WIN_AUTH_DATA" > temp_auth.txt
+            rm -f windows_admin_password.txt
+            echo "Using the Administrator password applied by instance user data."
+            echo "ec2 get-password-data is stale after Set-LocalUser. See docs/SMB_CONFIGURATION_GUIDE.md."
+            echo "=== END PASSWORD RETRIEVAL ==="
+            exit 0
+          fi
+          if [ "${AWS_SKIP:-}" = "true" ]; then
+            echo "No user_data password file and no AWS credentials. Skipping password retrieval."
+            echo "NO_PASSWORD_AVAILABLE" > temp_auth.txt
+            exit 0
+          fi
+
           # Get the Windows instance ID and debug info
           WINDOWS_INSTANCE_ID=$(aws ec2 describe-instances \
             --filters "Name=tag:Name,Values=hai-windows-ci" "Name=tag:WorkflowRunID,Values=${{ github.run_id }}" "Name=instance-state-name,Values=running" \
