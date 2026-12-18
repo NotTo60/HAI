@@ -11,7 +11,7 @@ ruff>=0.1.0
 pytest>=7.0
 pytest-timeout>=2.0
 cryptography>=3.0
-bcrypt>=3.0
+bcrypt>=5.1.0
 pynacl>=1.0
 
 # Enhanced logging and state management
