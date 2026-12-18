@@ -9,6 +9,8 @@ try:
 except ImportError:
     pass
 
+pytestmark = pytest.mark.integration
+
 from hai.core.connection_manager import connect_with_fallback
 from hai.core.server_schema import ServerEntry, TunnelRoute, TunnelHop
 from hai.core.file_transfer import upload_file, download_file

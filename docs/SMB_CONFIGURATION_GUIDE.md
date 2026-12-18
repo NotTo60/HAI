@@ -198,6 +198,80 @@ The project includes automated validation scripts that check:
 - Verify configuration with diagnostic scripts
 - Test connectivity before production use
 
+## EC2 Windows: port 445 is open but authentication fails
+
+This is the failure reported in [issue #9](https://github.com/NotTo60/HAI/issues/9). The security group and Windows Firewall accept TCP 445, share ACLs look right, and the password retrieved with `aws ec2 get-password-data` still cannot log on over SMB.
+
+HAI's SMB client had four separate bugs that produce that symptom even with the right password. They are fixed in `hai/connectors/smb_connector.py` and `hai/connectors/impacket_wrapper.py`:
+
+1. **The pysmb constructor was called with `timeout=`.** That argument belongs to `connect()`, not `SMBConnection()`. The constructor raises `TypeError` before any bytes are sent.
+2. **`connect()` was never called.** Building an `SMBConnection` does not open a socket or send NTLM. `listShares()` then fails on an unauthenticated object.
+3. **The client did not use direct TCP.** `is_direct_tcp` defaults to false, so pysmb speaks NetBIOS and expects port 139. EC2 security groups in this repo open **445 only**. The session must be `is_direct_tcp=True` and `connect(host, 445)`.
+4. **The NTLM identity was wrong for a workgroup host.** A username of `.\Administrator` or `WORKGROUP\Administrator` was sent as the whole username *and* combined with `domain`. An IP address passed as the domain (or used as the NetBIOS called name) does not match the local SAM, so Windows returns a logon failure for a correct password. Dotted called names also break pysmb session setup.
+
+The client now normalizes the logon, uses NTLMv2, negotiates signing when the server requires it (`SIGN_WHEN_REQUIRED`), and calls the server `SMBSERVER` when the target is an IP or DNS name. Signing is not disabled to "make auth work": a host with `RequireSecuritySignature = true` rejects an unsigned session, and that error looks like a bad password.
+
+### Which password is the real Administrator password
+
+`terraform/instances.tf` runs `Set-LocalUser` in user data and sets the password to `TF_VAR_windows_password` (in CI, the contents of `windows_admin_password.txt`).
+
+That **replaces** the password EC2Launch encrypted for `aws ec2 get-password-data`. After user data runs:
+
+| Password | Will SMB/RDP accept it? |
+| --- | --- |
+| Value passed to `Set-LocalUser` / `TF_VAR_windows_password` | Yes, this is the account password |
+| Output of `aws ec2 get-password-data` decrypted with the instance key | No. It is the password from first boot, before user data changed it |
+
+CI's virtual-network job uses `windows_admin_password.txt` for RDP and SMB. It calls `get-password-data` only when that file is absent.
+
+On some Windows AMIs, EC2Launch's `setAdminAccount` task runs **after** user data and overwrites `Set-LocalUser`. Then the decrypted password is the one that works, and the Terraform password does not. If both fail, read `C:\ProgramData\Amazon\EC2Launch\log` (or `C:\ProgramData\Amazon\EC2-Windows\Launch\Log`) and see whether `setAdminAccount` reset the account. Do not keep retrying: Windows will lock Administrator.
+
+### NTLM account form for a workgroup EC2 instance
+
+EC2 Windows is not domain-joined. The local account is `Administrator` with an **empty** NTLM domain.
+
+| What you pass | What HAI sends |
+| --- | --- |
+| `Administrator` and domain `` or `.` | `Administrator`, empty domain |
+| `.\Administrator` | `Administrator`, empty domain |
+| `WORKGROUP\Administrator` | `Administrator`, domain `WORKGROUP` (not doubled) |
+| domain set to the instance IP | domain cleared |
+
+`WORKGROUP` is the workgroup name, not the account database. An explicit `WORKGROUP` prefix is preserved once. For the built-in Administrator account, prefer an empty domain. Passing the public IP, the public DNS name, or `IP\Administrator` fails NTLMv2 even when RDP with the same password would succeed.
+
+smbclient's `-U user%password` form splits on `%`. An EC2 password that contains `%` fails in the shell and can succeed in the Python client, which passes the password as an argument. Quote it, or use `SMBConnector`.
+
+### Port, dialect, and signing
+
+- Probe **TCP 445**. Port 139 (NetBIOS) is closed on these instances. An open 445 only means the Server service is listening.
+- Negotiate **SMB 2 or SMB 3**. Current Windows Server AMIs disable SMB1. This repo's user data turns SMB1 on for lab compatibility; do not require SMB1 from the client. pysmb negotiates SMB2 when `connect()` is used.
+- Guest access is disabled in user data. Anonymous `smbclient -L -N` fails while 445 is open. That is not an Administrator password failure.
+- `RequireSecuritySignature` is set to false by this repo's user data. A stock Windows Server AMI often requires signing. HAI signs when the server requires it. Forcing the client to `SIGN_NEVER` fails those hosts.
+- User data sets `LmCompatibilityLevel` to `1`. That value still **accepts** incoming NTLMv2. It is not a reason to send LM-only authentication. The client uses NTLMv2 (`use_ntlm_v2=True`).
+
+### Limitations
+
+- Workgroup EC2 has no Kerberos. Use the local password (or an NT hash), not a domain ticket.
+- pysmb does not implement every SMB 3 encryption policy. If the server requires encryption, session setup can fail after the dialect negotiation. Impacket is the fallback connector for that host; a server that requires encryption and rejects both clients is outside what this library can open.
+- `C$` and `ADMIN$` require the built-in Administrator (or an equivalent local admin). `TestShare` is created by user data and is the share the lab tests look for.
+- The called name for an IP target is `SMBSERVER`. Direct TCP does not need the real NetBIOS name for session setup. If a host rejects Tree Connect unless the path uses the computer name, pass that name (no dots) as `remote_name` on `SMBConnector`.
+- `get-password-data` can take several minutes after launch. A retry loop that uses the stale decrypted password will lock the account. Use the user-data password first.
+
+### Checks on the instance
+
+```powershell
+Get-LocalUser Administrator | Select-Object Name, Enabled, PasswordLastSet
+Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, EnableSMB3Protocol, RequireSecuritySignature, EncryptData, EnableGuestAccess
+Get-NetTCPConnection -LocalPort 445 -State Listen
+Get-NetFirewallRule -DisplayGroup "File and Printer Sharing" | Select-Object DisplayName, Enabled
+```
+
+From the client, confirm the port without attempting a logon:
+
+```bash
+nc -vz <target_ip> 445
+```
+
 ## Support
 
 For issues with SMB configuration:

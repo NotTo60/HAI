@@ -12,10 +12,42 @@ from impacket.dcerpc.v5.rpcrt import DCERPCException
 from impacket.dcerpc.v5 import transport
 from ..utils.logger import get_logger
 from .base_connector import BaseConnector
+from .smb_auth import normalize_smb_identity, smb_remote_name
 from typing import Optional, Dict, Any
-from ..utils.constants import DEFAULT_TIMEOUT
+from ..utils.constants import DEFAULT_SMB_PORT, DEFAULT_TIMEOUT
 
 logger = get_logger("impacket_wrapper")
+
+
+def open_impacket_smb(
+    host,
+    user,
+    password=None,
+    domain="",
+    timeout=DEFAULT_TIMEOUT,
+    lmhash="",
+    nthash="",
+    aes_key="",
+    remote_name="",
+):
+    """Open an Impacket SMB session on TCP 445.
+
+    The called name is not the target IP. A dotted name makes NTLMv2
+    session setup fail against a workgroup host such as EC2 Windows.
+    """
+    account, ntlm_domain = normalize_smb_identity(user, domain)
+    called_name = smb_remote_name(remote_name or host)
+    connection = SMBConnection(
+        called_name, host, sess_port=DEFAULT_SMB_PORT, timeout=timeout
+    )
+    secret = "" if password is None else password
+    if lmhash and nthash:
+        connection.login(account, "", ntlm_domain, lmhash=lmhash, nthash=nthash)
+    elif aes_key:
+        connection.login(account, "", ntlm_domain, aesKey=aes_key)
+    else:
+        connection.login(account, secret, ntlm_domain)
+    return connection, account, ntlm_domain
 
 try:
     from impacket.smbconnection import SMBConnection
@@ -45,13 +77,13 @@ class ImpacketConnection:
         """Establish connection using Impacket."""
         try:
             if IMPACKET_AVAILABLE:
-                # Use real Impacket SMB connection
-                self.connection = SMBConnection(
-                    self.host, 
-                    self.host, 
-                    timeout=self.timeout
+                self.connection, self.user, self.domain = open_impacket_smb(
+                    self.host,
+                    self.user,
+                    self.password,
+                    self.domain,
+                    timeout=self.timeout,
                 )
-                self.connection.login(self.user, self.password, self.domain)
                 logger.info(f"Connected to {self.host} as {self.user} using Impacket")
                 return True
             else:
@@ -155,21 +187,16 @@ class ImpacketWrapper(BaseConnector):
         
         if IMPACKET_AVAILABLE:
             try:
-                # Create SMB connection
-                self.connection = SMBConnection(
-                    self.host, 
-                    self.host, 
-                    timeout=self.timeout
+                self.connection, self.user, self.domain = open_impacket_smb(
+                    self.host,
+                    self.user,
+                    self.password,
+                    self.domain,
+                    timeout=self.timeout,
+                    lmhash=self.lmhash,
+                    nthash=self.nthash,
+                    aes_key=self.aesKey,
                 )
-                
-                # Login with credentials
-                if self.lmhash and self.nthash:
-                    self.connection.login(self.user, '', self.domain, lmhash=self.lmhash, nthash=self.nthash)
-                elif self.aesKey:
-                    self.connection.login(self.user, '', self.domain, aesKey=self.aesKey)
-                else:
-                    self.connection.login(self.user, self.password, self.domain)
-                
                 logger.info("Impacket connection established successfully.")
             except Exception as e:
                 logger.error(f"Failed to establish Impacket connection: {e}")

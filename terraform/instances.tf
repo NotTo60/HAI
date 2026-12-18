@@ -78,7 +78,10 @@ resource "aws_instance" "windows" {
   associate_public_ip_address = true
   user_data_base64 = base64encode(<<-EOF
     <powershell>
-    # Set Administrator password
+    # Set Administrator password.
+    # This replaces the password EC2Launch encrypted for get-password-data.
+    # SMB and RDP must use this value. The decrypted EC2 password will not
+    # log on after this line. See docs/SMB_CONFIGURATION_GUIDE.md.
     $password = ConvertTo-SecureString "${var.windows_password}" -AsPlainText -Force
     Set-LocalUser -Name "Administrator" -Password $password
     

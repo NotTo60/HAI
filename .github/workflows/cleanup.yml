@@ -7,6 +7,8 @@ on:
         required: false
       AWS_SECRET_ACCESS_KEY:
         required: false
+      AWS_ROLE_TO_ASSUME:
+        required: false
   workflow_dispatch:
     inputs:
       force_cleanup:
@@ -17,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   cleanup:
@@ -26,14 +29,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup AWS CLI
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - name: Setup AWS credentials
+        id: aws
+        uses: ./.github/actions/setup-aws
         with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
+      - name: Record whether AWS credentials were configured
+        if: steps.aws.outputs.configured != 'true'
+        run: |
+          echo "AWS_SKIP=true" >> "$GITHUB_ENV"
+          echo "No AWS_ROLE_TO_ASSUME or access key pair is configured. Later AWS steps are skipped."
+
       - name: Validate AWS credentials
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== AWS CREDENTIALS VALIDATION ==="
           echo "Testing AWS credentials..."
@@ -42,6 +54,7 @@ jobs:
           echo "=== END VALIDATION ==="
 
       - name: Get current workflow run ID
+        if: env.AWS_SKIP != 'true'
         id: workflow_run
         run: |
           # This workflow is only workflow_call or workflow_dispatch.
@@ -50,6 +63,7 @@ jobs:
           echo "Current workflow run ID: ${GITHUB_RUN_ID}"
 
       - name: Wait before cleanup operations
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== WAITING BEFORE CLEANUP OPERATIONS ==="
           echo "Waiting 10 minutes to ensure all resources are properly terminated..."
@@ -58,6 +72,7 @@ jobs:
           echo "Cleanup wait period completed."
 
       - name: Targeted cleanup - Remove workflow-specific key pairs
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - KEY PAIRS ==="
           echo "Removing only workflow-specific key pairs..."
@@ -69,6 +84,7 @@ jobs:
           echo "Key pair cleanup completed"
 
       - name: Targeted cleanup - Delete workflow-specific EC2 instances
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - EC2 INSTANCES ==="
           echo "Checking for workflow-specific EC2 instances..."
@@ -99,6 +115,7 @@ jobs:
           echo "EC2 instance cleanup completed"
 
       - name: Targeted cleanup - Delete workflow-specific security groups
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - SECURITY GROUPS ==="
           echo "Checking for workflow-specific security groups..."
@@ -122,6 +139,7 @@ jobs:
           echo "Security group cleanup completed"
 
       - name: Targeted cleanup - Delete workflow-specific subnets
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - SUBNETS ==="
           echo "Checking for workflow-specific subnets..."
@@ -145,6 +163,7 @@ jobs:
           echo "Subnet cleanup completed"
 
       - name: Targeted cleanup - Delete workflow-specific route tables
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - ROUTE TABLES ==="
           echo "Checking for workflow-specific route tables..."
@@ -168,6 +187,7 @@ jobs:
           echo "Route table cleanup completed"
 
       - name: Targeted cleanup - Delete workflow-specific internet gateways
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - INTERNET GATEWAYS ==="
           echo "Checking for workflow-specific internet gateways..."
@@ -204,6 +224,7 @@ jobs:
           echo "Internet gateway cleanup completed"
 
       - name: Targeted cleanup - Delete workflow-specific VPCs
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP - VPCS ==="
           echo "Cleaning up only workflow-specific VPCs..."
@@ -227,6 +248,7 @@ jobs:
           echo "VPC cleanup completed"
 
       - name: Cleanup summary
+        if: env.AWS_SKIP != 'true'
         run: |
           echo "=== TARGETED CLEANUP SUMMARY ==="
           echo "All targeted cleanup operations completed!"

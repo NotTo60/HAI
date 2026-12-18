@@ -4,55 +4,81 @@ SMB Connector for HAI
 This module provides SMB connectivity functionality for the HAI project.
 """
 
-import smbclient
 from typing import List
+from ..utils.constants import DEFAULT_SMB_PORT
 from ..utils.logger import get_logger
 from .base_connector import BaseConnector
+from .smb_auth import normalize_smb_identity, parse_smb_unc, smb_remote_name
 
 logger = get_logger("smb_connector")
 
 try:
     from smb.SMBConnection import SMBConnection as SMBLibConnection
+    SIGN_WHEN_REQUIRED = SMBLibConnection.SIGN_WHEN_REQUIRED
     SMB_AVAILABLE = True
 except ImportError:
+    SMBLibConnection = None
+    SIGN_WHEN_REQUIRED = 2
     SMB_AVAILABLE = False
-    logger.warning("smb.SMBConnection not available, using placeholder SMB functionality")
+    logger.warning("pysmb is not installed; SMB sessions are unavailable")
 
 
 class SMBConnection:
     """SMB connection wrapper."""
     
     def __init__(self, host: str, user: str, password: str = None, 
-                 domain: str = "", timeout: int = 30):
+                 domain: str = "", timeout: int = 30, remote_name: str = ""):
         self.host = host
         self.user = user
         self.password = password
         self.domain = domain
         self.timeout = timeout
+        self.remote_name = remote_name
         self.connection = None
     
     def connect(self) -> bool:
-        """Establish SMB connection."""
+        """Open a direct-TCP SMB2/3 session on port 445 and authenticate.
+
+        ``timeout`` belongs to ``connect()``, not the pysmb constructor.
+        ``is_direct_tcp`` must be set or pysmb speaks NetBIOS on port 139,
+        which EC2 security groups do not expose.
+        """
+        if not SMB_AVAILABLE:
+            logger.error(
+                "pysmb is not installed; cannot open an SMB session on port %s.",
+                DEFAULT_SMB_PORT,
+            )
+            return False
+        account, ntlm_domain = normalize_smb_identity(self.user, self.domain)
+        called_name = smb_remote_name(self.remote_name or self.host)
+        self.user = account
+        self.domain = ntlm_domain
         try:
-            if SMB_AVAILABLE:
-                # Use real SMB connection
-                self.connection = SMBLibConnection(
-                    self.user, 
-                    self.password, 
-                    'client', 
-                    self.host, 
-                    domain=self.domain,
-                    use_ntlm_v2=True,
-                    timeout=self.timeout
+            self.connection = SMBLibConnection(
+                account,
+                self.password or "",
+                "HAI",
+                called_name,
+                domain=ntlm_domain,
+                use_ntlm_v2=True,
+                sign_options=SIGN_WHEN_REQUIRED,
+                is_direct_tcp=True,
+            )
+            authenticated = self.connection.connect(
+                self.host, DEFAULT_SMB_PORT, timeout=self.timeout
+            )
+            if not authenticated:
+                logger.error(
+                    "SMB authentication failed for %s on %s:%s",
+                    account,
+                    self.host,
+                    DEFAULT_SMB_PORT,
                 )
-                # Test connection by listing shares
-                shares = self.connection.listShares()
-                logger.info(f"Connected to SMB on {self.host} as {self.user}")
-                logger.info(f"Available shares: {[share.name for share in shares]}")
-                return True
-            else:
-                logger.error("smbprotocol not available: cannot establish real SMB connection. Install smbprotocol for full functionality.")
                 return False
+            shares = self.connection.listShares()
+            logger.info(f"Connected to SMB on {self.host} as {account}")
+            logger.info(f"Available shares: {[share.name for share in shares]}")
+            return True
         except Exception as e:
             logger.error(f"Failed to connect to SMB on {self.host}: {e}")
             return False
@@ -64,7 +90,7 @@ class SMBConnection:
                 shares = self.connection.listShares()
                 return [share.name for share in shares]
             else:
-                logger.error("smbprotocol not available or connection not established: cannot list shares.")
+                logger.error("pysmb is not installed or the SMB session is not open; cannot list shares.")
                 return []
         except Exception as e:
             logger.error(f"Failed to list shares: {e}")
@@ -74,27 +100,15 @@ class SMBConnection:
         """Upload a file via SMB."""
         try:
             if SMB_AVAILABLE and self.connection:
-                # Parse remote path to get share and file path
-                if remote_path.startswith('//'):
-                    # Format: //host/share/path
-                    parts = remote_path[2:].split('/', 2)
-                    if len(parts) >= 2:
-                        share_name = parts[0]
-                        file_path = parts[1] if len(parts) > 1 else ''
-                    else:
-                        raise ValueError(f"Invalid SMB path format: {remote_path}")
-                else:
-                    # Assume default share and path
-                    share_name = "C$"
-                    file_path = remote_path.lstrip('/')
-                def file_callback():
-                    with open(local_path, 'rb') as f:
-                        return f.read()
-                self.connection.putFile(share_name, file_path, file_callback)
+                share_name, file_path = parse_smb_unc(remote_path)
+                with open(local_path, "rb") as payload:
+                    self.connection.storeFile(
+                        share_name, file_path, payload, timeout=self.timeout
+                    )
                 logger.info(f"SMB upload completed: {local_path} -> {remote_path}")
                 return True
             else:
-                logger.error("SMB library not available: cannot perform real upload. Install smbprotocol for full functionality.")
+                logger.error("pysmb is not installed or the SMB session is not open; cannot upload.")
                 return False
         except Exception as e:
             logger.error(f"SMB upload failed: {e}")
@@ -104,27 +118,15 @@ class SMBConnection:
         """Download a file via SMB."""
         try:
             if SMB_AVAILABLE and self.connection:
-                # Parse remote path to get share and file path
-                if remote_path.startswith('//'):
-                    # Format: //host/share/path
-                    parts = remote_path[2:].split('/', 2)
-                    if len(parts) >= 2:
-                        share_name = parts[0]
-                        file_path = parts[1] if len(parts) > 1 else ''
-                    else:
-                        raise ValueError(f"Invalid SMB path format: {remote_path}")
-                else:
-                    # Assume default share and path
-                    share_name = "C$"
-                    file_path = remote_path.lstrip('/')
-                def file_callback(data):
-                    with open(local_path, 'wb') as f:
-                        f.write(data)
-                self.connection.getFile(share_name, file_path, file_callback)
+                share_name, file_path = parse_smb_unc(remote_path)
+                with open(local_path, "wb") as payload:
+                    self.connection.retrieveFile(
+                        share_name, file_path, payload, timeout=self.timeout
+                    )
                 logger.info(f"SMB download completed: {remote_path} -> {local_path}")
                 return True
             else:
-                logger.error("SMB library not available: cannot perform real download. Install smbprotocol for full functionality.")
+                logger.error("pysmb is not installed or the SMB session is not open; cannot download.")
                 return False
         except Exception as e:
             logger.error(f"SMB download failed: {e}")
@@ -138,7 +140,7 @@ class SMBConnection:
                 self.connection.listShares()
                 return True
             else:
-                logger.error("smbprotocol not available: cannot perform real health check. Install smbprotocol for full functionality.")
+                logger.error("pysmb is not installed or the SMB session is not open; cannot check health.")
                 return False
         except Exception as e:
             logger.error(f"SMB health check failed: {e}")
@@ -163,13 +165,15 @@ class SMBConnector(BaseConnector):
     """SMB connector for Windows file operations."""
     
     def __init__(self, host: str, user: str, password: str = None, 
-                 domain: str = "", timeout: int = 30, client_id: str = None):
+                 domain: str = "", timeout: int = 30, client_id: str = None,
+                 remote_name: str = ""):
         self.host = host
         self.user = user
         self.password = password
         self.timeout = timeout
         self.domain = domain
         self.client_id = client_id
+        self.remote_name = remote_name
         self.smb_connection = None
     
     def connect(self) -> bool:
@@ -177,7 +181,7 @@ class SMBConnector(BaseConnector):
         try:
             self.smb_connection = SMBConnection(
                 self.host, self.user, self.password, 
-                self.domain, self.timeout
+                self.domain, self.timeout, remote_name=self.remote_name
             )
             return self.smb_connection.connect()
         except Exception as e:

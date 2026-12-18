@@ -15,6 +15,9 @@ from tqdm import tqdm
 from ..utils.logger import get_logger
 from ..utils.constants import DEFAULT_MAX_WORKERS, DEFAULT_TIMEOUT, PROGRESS_BAR_WIDTH
 from ..utils.enhanced_logger import get_enhanced_logger, get_server_logger
+from .command_runner import run_command, run_commands
+from .connection_manager import connect_with_fallback
+from .file_transfer import download_file, upload_file
 from .server_schema import ServerEntry
 
 logger = get_logger("threaded_operations")
@@ -378,7 +381,7 @@ class ThreadedOperations:
         server_logger = get_server_logger(server.hostname, server.ip)
         try:
             conn = connect_with_fallback(server)
-            result = upload_file(conn, local_path, remote_path, compress, timeout)
+            result = upload_file(conn, local_path, remote_path, compress=compress)
             conn.disconnect()
             execution_time = time.time() - start_time
             file_size = None
@@ -426,7 +429,7 @@ class ThreadedOperations:
         server_logger = get_server_logger(server.hostname, server.ip)
         try:
             conn = connect_with_fallback(server)
-            result = download_file(conn, remote_path, local_path, decompress, timeout)
+            result = download_file(conn, remote_path, local_path, decompress=decompress)
             conn.disconnect()
             execution_time = time.time() - start_time
             file_size = None

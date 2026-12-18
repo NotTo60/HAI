@@ -2,38 +2,116 @@ name: Modular CI Pipeline
 
 on:
   push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
+    inputs:
+      run_aws_integration:
+        description: "Provision AWS VMs and run live integration tests"
+        required: false
+        type: boolean
+        default: false
 
+# id-token: write lets the AWS jobs assume a role. The unit-test job narrows this.
 permissions:
   contents: read
+  id-token: write
 
 jobs:
-  provision-infra:
+  lint-and-unit:
+    name: Lint and unit tests
+    runs-on: ubuntu-latest
     permissions:
       contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install package and test tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -e .
+
+      - name: Syntax check
+        run: python -m compileall -q hai tests
+
+      # E9/F63/F7/F82 are syntax and undefined-name checks. The tree still has
+      # a large style backlog; this job must stay green with no AWS credentials.
+      - name: Lint
+        run: python -m ruff check hai tests --select E9,F63,F7,F82
+
+      - name: Unit tests
+        run: python -m pytest tests -m "not integration"
+
+  aws-integration-gate:
+    name: AWS integration gate
+    # Live jobs run only when the repo variable is true, or a person
+    # dispatches the workflow and sets the input. Missing credentials
+    # set enabled=false so the pipeline stays green.
+    if: ${{ vars.ENABLE_AWS_INTEGRATION == 'true' || (github.event_name == 'workflow_dispatch' && inputs.run_aws_integration) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Decide whether AWS credentials are available
+        id: check
+        env:
+          AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AWS_ROLE_TO_ASSUME}" ]; then
+            echo "AWS OIDC role is configured."
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${AWS_ACCESS_KEY_ID}" ] && [ -n "${AWS_SECRET_ACCESS_KEY}" ]; then
+            echo "AWS access key pair is configured."
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AWS integration was requested, but secrets.AWS_ROLE_TO_ASSUME is unset and the access key pair is incomplete."
+            echo "Skipping provisioning and live tests. Missing credentials do not fail CI."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  provision-infra:
+    needs: aws-integration-gate
+    if: ${{ needs.aws-integration-gate.outputs.enabled == 'true' }}
+    permissions:
+      contents: read
+      id-token: write
       actions: write
     uses: ./.github/workflows/provision-infra.yml
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
 
   test-vns:
-    needs: provision-infra
+    needs: [aws-integration-gate, provision-infra]
+    if: ${{ needs.aws-integration-gate.outputs.enabled == 'true' && needs.provision-infra.result == 'success' }}
     permissions:
       contents: read
+      id-token: write
       actions: read
     uses: ./.github/workflows/test-vns.yml
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
     with:
       linux_ip: ${{ needs.provision-infra.outputs.linux_ip }}
       windows_ip: ${{ needs.provision-infra.outputs.windows_ip }}
       detected_username: ${{ needs.provision-infra.outputs.detected_username }}
 
   test-code:
-    needs: [provision-infra, test-vns]
+    needs: [aws-integration-gate, provision-infra, test-vns]
+    if: ${{ needs.aws-integration-gate.outputs.enabled == 'true' && needs.provision-infra.result == 'success' && needs.test-vns.result == 'success' }}
     permissions:
       contents: read
       actions: write
@@ -48,8 +126,12 @@ jobs:
 
   cleanup:
     needs: [provision-infra, test-vns, test-code]
-    if: always()
+    if: ${{ always() && needs.provision-infra.result == 'success' }}
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/cleanup.yml
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
