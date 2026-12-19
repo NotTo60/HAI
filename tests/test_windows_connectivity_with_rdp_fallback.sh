@@ -131,12 +131,22 @@ test_smb_connectivity() {
     # Try with credentials if available
     if [ -n "$WINDOWS_PASSWORD" ] && [ "$WINDOWS_PASSWORD" != "DECRYPTION_FAILED" ] && [ "$WINDOWS_PASSWORD" != "NO_PASSWORD_AVAILABLE" ] && [ "$WINDOWS_PASSWORD" != "NO_INSTANCE_FOUND" ]; then
         echo "Testing authenticated SMB access..."
-        CLEAN_PASSWORD=$(echo "$WINDOWS_PASSWORD" | tr -d '\0' | tr -cd '[:print:]')
-        if smbclient -L "//$TARGET_IP/" -U "Administrator%$CLEAN_PASSWORD" -d 0 2>/dev/null | grep -q "TestShare\|C\$"; then
+        CLEAN_PASSWORD=$(printf '%s' "$WINDOWS_PASSWORD" | tr -d '\0' | tr -cd '[:print:]')
+        AUTH_FILE=$(mktemp)
+        chmod 600 "$AUTH_FILE"
+        trap 'rm -f "$AUTH_FILE"' RETURN
+        {
+            printf 'username = Administrator\n'
+            printf 'password = %s\n' "$CLEAN_PASSWORD"
+        } > "$AUTH_FILE"
+        SMB_OUT=$(smbclient -L "//$TARGET_IP/" -A "$AUTH_FILE" -d 0 2>/dev/null)
+        if printf '%s\n' "$SMB_OUT" | grep -q "TestShare\|C\$"; then
             echo "✅ Authenticated SMB access successful"
-            smbclient -L "//$TARGET_IP/" -U "Administrator%$CLEAN_PASSWORD" -d 0 2>/dev/null | grep -E "Sharename|TestShare|C\$"
+            printf '%s\n' "$SMB_OUT" | grep -E "Sharename|TestShare|C\$"
+            rm -f "$AUTH_FILE"
             return 0
         fi
+        rm -f "$AUTH_FILE"
     fi
 
     echo "❌ All SMB authentication methods failed"

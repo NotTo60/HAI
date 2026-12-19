@@ -6,22 +6,26 @@ This script validates Windows SMB share configurations and provides
 comprehensive diagnostics for troubleshooting SMB connectivity issues.
 """
 
+import shutil
 import subprocess
 import sys
 import os
 import socket
+import tempfile
 import time
 from pathlib import Path
 
+from hai.connectors.smb_auth import normalize_smb_identity
+
 def run_command(cmd, timeout=30):
-    """Run a command and return the result."""
+    """Run a command (argv list) and return the result."""
     try:
         result = subprocess.run(
-            cmd, 
-            shell=True, 
-            capture_output=True, 
-            text=True, 
-            timeout=timeout
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
         )
         return result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired:
@@ -54,7 +58,7 @@ def check_smb_connectivity(host, username=None, password=None):
     
     # Test anonymous access
     print(f"2. Testing anonymous SMB enumeration...")
-    cmd = f"smbclient -L //{host}/ -U \"\" -N -d 0"
+    cmd = ["smbclient", "-L", f"//{host}/", "-U", "", "-N", "-d", "0"]
     rc, stdout, stderr = run_command(cmd)
     
     if rc == 0 and ("TestShare" in stdout or "C$" in stdout):
@@ -65,11 +69,25 @@ def check_smb_connectivity(host, username=None, password=None):
         print("   ❌ Anonymous access failed")
         print(f"   Error: {stderr}")
     
-    # Test with credentials if provided
+    # Test with credentials if provided using a 0600 auth file
     if username and password:
-        print(f"3. Testing authenticated access as {username}...")
-        cmd = f"smbclient -L //{host}/ -U \"{username}%{password}\" -d 0"
-        rc, stdout, stderr = run_command(cmd)
+        account, ntlm_domain = normalize_smb_identity(username)
+        print(f"3. Testing authenticated access as {account}...")
+        fd, auth_path = tempfile.mkstemp(prefix="hai_smb_auth_")
+        try:
+            os.chmod(auth_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as auth_file:
+                auth_file.write(f"username = {account}\n")
+                auth_file.write(f"password = {password}\n")
+                if ntlm_domain:
+                    auth_file.write(f"domain = {ntlm_domain}\n")
+            cmd = ["smbclient", "-L", f"//{host}/", "-A", auth_path, "-d", "0"]
+            rc, stdout, stderr = run_command(cmd)
+        finally:
+            try:
+                os.unlink(auth_path)
+            except OSError:
+                pass
         
         if rc == 0 and ("TestShare" in stdout or "C$" in stdout):
             print("   ✅ Authenticated access successful")
@@ -86,15 +104,14 @@ def validate_smb_configuration():
     print("\n=== SMB Configuration Validation ===")
     
     # Check if smbclient is available
-    rc, stdout, stderr = run_command("which smbclient")
-    if rc != 0:
+    if not shutil.which("smbclient"):
         print("❌ smbclient not found. Please install samba-client.")
         return False
     
     print("✅ smbclient is available")
     
     # Check smbclient version
-    rc, stdout, stderr = run_command("smbclient -V")
+    rc, stdout, stderr = run_command(["smbclient", "-V"])
     if rc == 0:
         print(f"✅ smbclient version: {stdout.strip()}")
     

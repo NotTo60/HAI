@@ -239,7 +239,7 @@ EC2 Windows is not domain-joined. The local account is `Administrator` with an *
 
 `WORKGROUP` is the workgroup name, not the account database. An explicit `WORKGROUP` prefix is preserved once. For the built-in Administrator account, prefer an empty domain. Passing the public IP, the public DNS name, or `IP\Administrator` fails NTLMv2 even when RDP with the same password would succeed.
 
-smbclient's `-U user%password` form splits on `%`. An EC2 password that contains `%` fails in the shell and can succeed in the Python client, which passes the password as an argument. Quote it, or use `SMBConnector`.
+smbclient's `-U user%password` form splits on `%` and exposes the password in process arguments. Prefer a `0600` credentials file with `smbclient -A <auth_file>` (and omit `-W .` on workgroup EC2 hosts), or use `SMBConnector`.
 
 ### Port, dialect, and signing
 
@@ -253,7 +253,7 @@ smbclient's `-U user%password` form splits on `%`. An EC2 password that contains
 
 - Workgroup EC2 has no Kerberos. Use the local password (or an NT hash), not a domain ticket.
 - pysmb does not implement every SMB 3 encryption policy. If the server requires encryption, session setup can fail after the dialect negotiation. Impacket is the fallback connector for that host; a server that requires encryption and rejects both clients is outside what this library can open.
-- `C$` and `ADMIN$` require the built-in Administrator (or an equivalent local admin). `TestShare` is created by user data and is the share the lab tests look for.
+- `C$` and `ADMIN$` require the built-in Administrator (or an equivalent local admin) and `LocalAccountTokenFilterPolicy = 1` under `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System` for workgroup remote admin share access (configured by `terraform/instances.tf` and `terraform/windows_smb_setup.ps1`). `TestShare` is created by user data and is the share the lab tests look for.
 - The called name for an IP target is `SMBSERVER`. Direct TCP does not need the real NetBIOS name for session setup. If a host rejects Tree Connect unless the path uses the computer name, pass that name (no dots) as `remote_name` on `SMBConnector`.
 - `get-password-data` can take several minutes after launch. A retry loop that uses the stale decrypted password will lock the account. Use the user-data password first.
 
@@ -261,7 +261,7 @@ smbclient's `-U user%password` form splits on `%`. An EC2 password that contains
 
 ```powershell
 Get-LocalUser Administrator | Select-Object Name, Enabled, PasswordLastSet
-Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, EnableSMB3Protocol, RequireSecuritySignature, EncryptData, EnableGuestAccess
+Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, RequireSecuritySignature, EncryptData, RejectUnencryptedAccess
 Get-NetTCPConnection -LocalPort 445 -State Listen
 Get-NetFirewallRule -DisplayGroup "File and Printer Sharing" | Select-Object DisplayName, Enabled
 ```

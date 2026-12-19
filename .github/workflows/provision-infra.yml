@@ -169,7 +169,7 @@ jobs:
           cd terraform
           echo "Changed to terraform directory: $(pwd)"
           # Per-run Administrator password. The repo has no password default.
-          WIN_PASS="Aa1$(openssl rand -hex 16)"
+          WIN_PASS="Aa1!$(openssl rand -hex 16)"
           echo "::add-mask::${WIN_PASS}"
           umask 077
           printf '%s' "$WIN_PASS" > windows_admin_password.txt
@@ -222,10 +222,11 @@ jobs:
         if: env.AWS_SKIP != 'true'
         env:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
         run: |
-          # Passphrase is sha256(AWS secret + this run id). Mask it so a failed
+          # Passphrase is sha256(AWS secret + role + this run id). Mask it so a failed
           # command cannot print the key that protects the artifact.
-          PASSPHRASE="$(printf '%s' "${AWS_SECRET_ACCESS_KEY}${GITHUB_RUN_ID}" | sha256sum | awk '{print $1}')"
+          PASSPHRASE="$(printf '%s' "${AWS_SECRET_ACCESS_KEY}${AWS_ROLE_TO_ASSUME}${GITHUB_RUN_ID}" | sha256sum | awk '{print $1}')"
           echo "::add-mask::${PASSPHRASE}"
           export PASSPHRASE
           tar -C terraform -cf - \
@@ -297,11 +298,17 @@ jobs:
               # First, ensure the key is in the correct format for OpenSSL
               echo "Converting key format for OpenSSL compatibility..."
               openssl rsa -in terraform/windows_rsa -out terraform/windows_rsa_openssl -outform PEM 2>/dev/null || echo "Key conversion failed"
-              # Try decryption with the converted key
-              WIN_AUTH_DATA=$(echo "$PASSWORD_DATA" | base64 -d | openssl rsautl -decrypt -inkey terraform/windows_rsa_openssl 2>/dev/null || echo "DECRYPTION_FAILED")
+              # Try decryption with the converted key (prefer pkeyutl for OpenSSL 3.x)
+              WIN_AUTH_DATA=$(echo "$PASSWORD_DATA" | base64 -d | openssl pkeyutl -decrypt -inkey terraform/windows_rsa_openssl 2>/dev/null || echo "DECRYPTION_FAILED")
+              if [ "$WIN_AUTH_DATA" = "DECRYPTION_FAILED" ]; then
+                WIN_AUTH_DATA=$(echo "$PASSWORD_DATA" | base64 -d | openssl rsautl -decrypt -inkey terraform/windows_rsa_openssl 2>/dev/null || echo "DECRYPTION_FAILED")
+              fi
               # If that fails, try with the original key
               if [ "$WIN_AUTH_DATA" = "DECRYPTION_FAILED" ]; then
                 echo "Trying with original key format..."
+                WIN_AUTH_DATA=$(echo "$PASSWORD_DATA" | base64 -d | openssl pkeyutl -decrypt -inkey terraform/windows_rsa 2>/dev/null || echo "DECRYPTION_FAILED")
+              fi
+              if [ "$WIN_AUTH_DATA" = "DECRYPTION_FAILED" ]; then
                 WIN_AUTH_DATA=$(echo "$PASSWORD_DATA" | base64 -d | openssl rsautl -decrypt -inkey terraform/windows_rsa 2>/dev/null || echo "DECRYPTION_FAILED")
               fi
               if [ "$WIN_AUTH_DATA" != "DECRYPTION_FAILED" ]; then

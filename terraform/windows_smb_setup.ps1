@@ -34,11 +34,11 @@ try {
     # sessions so disposable CI instances can be probed. Do not run this
     # script on any host that is not a short-lived test VM.
 
-    # 3. Enable SMB2 and SMB3 (enable SMB1 for compatibility)
+    # 3. Enable SMB2/SMB3 (both controlled by EnableSMB2Protocol; enable SMB1 for compatibility)
     Write-Log "Configuring SMB protocols..."
     Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force
-    Set-SmbServerConfiguration -EnableSMB3Protocol $true -Force
     Set-SmbServerConfiguration -EnableSMB1Protocol $true -Force  # Enable SMB1 for compatibility
+    Set-SmbServerConfiguration -EncryptData $false -RejectUnencryptedAccess $false -Force  # Disable forced SMB3 encryption for test clients
 
     # 4. Create TestShare with Better Security
     $sharePath = "C:\TestShare"
@@ -70,18 +70,16 @@ try {
     # 6. Configure SMB Security Settings (compatible)
     Write-Log "Configuring SMB security settings..."
     Set-SmbServerConfiguration -RequireSecuritySignature $false -Force  # Disable for compatibility
-    Set-SmbServerConfiguration -EnableGuestAccess $false -Force  # Keep guest access disabled
-    Set-SmbServerConfiguration -RestrictNullSessAccess $false -Force  # Allow null sessions for testing
-    Set-SmbServerConfiguration -RestrictNullSessPipes $false -Force
-    Set-SmbServerConfiguration -RestrictNullSessShares $false -Force
 
     # 7. Configure registry settings for compatibility
     Write-Log "Configuring registry settings for compatibility..."
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "RestrictNullSessAccess" -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionShares" -Value "TestShare" -Type String -Force
-    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionPipes" -Value "spoolss" -Type String -Force
+    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionShares" -Value @("TestShare") -Type MultiString -Force
+    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionPipes" -Value @("spoolss") -Type MultiString -Force
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "AutoShareWks" -Value 1 -Type DWord -Force
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "AutoShareServer" -Value 1 -Type DWord -Force
+    # Allow remote administrative share access (C$, ADMIN$) for workgroup local Administrator
+    Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "LocalAccountTokenFilterPolicy" -Value 1 -Type DWord -Force
 
     # 8. Configure local security policy for compatibility
     Write-Log "Configuring local security policy for compatibility..."
@@ -110,7 +108,7 @@ try {
     # 12. Output Diagnostics
     Write-Log "=== SMB Setup Complete ==="
     Write-Log "SMB Server Configuration:"
-    Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, EnableSMB3Protocol, RequireSecuritySignature, EnableGuestAccess, RestrictNullSessAccess | Format-Table
+    Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, RequireSecuritySignature, EncryptData, RejectUnencryptedAccess | Format-Table
     Write-Log "SMB Shares:"
     Get-SmbShare | Format-Table
     Write-Log "SMB Share Permissions:"
