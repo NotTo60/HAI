@@ -3,7 +3,7 @@ from ..connectors.smb_connector import SMBConnector
 from ..connectors.ssh_connector import SSHConnector
 from ..utils.logger import get_logger
 from ..utils.constants import (
-    DEFAULT_SSH_PORT, DEFAULT_TIMEOUT
+    DEFAULT_SMB_PORT, DEFAULT_SSH_PORT, DEFAULT_TIMEOUT
 )
 
 logger = get_logger("tunnel_builder")
@@ -31,16 +31,27 @@ class TunnelBuilder:
                 host=server.ip,
                 user=server.user,
                 password=server.password,
+                domain=config.get("domain", ""),
                 timeout=config.get("timeout", DEFAULT_TIMEOUT),
                 client_id=config.get("client_id"),
+                remote_name=config.get("remote_name", ""),
+                port=server.port or DEFAULT_SMB_PORT,
             )
-        elif method == "custom":
+        elif method in ("custom", "impacket"):
             conn = ImpacketWrapper(
                 host=server.ip,
                 user=server.user,
                 password=server.password,
+                domain=config.get("domain", ""),
+                lmhash=config.get("lmhash", ""),
+                nthash=config.get("nthash", ""),
+                aesKey=config.get("aesKey", ""),
+                doKerberos=config.get("doKerberos", False),
+                kdcHost=config.get("kdcHost"),
                 timeout=config.get("timeout", DEFAULT_TIMEOUT),
                 client_id=config.get("client_id"),
+                remote_name=config.get("remote_name", ""),
+                port=server.port or DEFAULT_SMB_PORT,
             )
         elif method == "ftp":
             from ..connectors.ftp_connector import FTPConnector

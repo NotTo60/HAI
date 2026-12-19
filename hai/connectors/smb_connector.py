@@ -27,13 +27,15 @@ class SMBConnection:
     """SMB connection wrapper."""
     
     def __init__(self, host: str, user: str, password: str = None, 
-                 domain: str = "", timeout: int = 30, remote_name: str = ""):
+                 domain: str = "", timeout: int = 30, remote_name: str = "",
+                 port: int = DEFAULT_SMB_PORT):
         self.host = host
         self.user = user
         self.password = password
         self.domain = domain
         self.timeout = timeout
         self.remote_name = remote_name
+        self.port = port
         self.connection = None
     
     def connect(self) -> bool:
@@ -46,7 +48,7 @@ class SMBConnection:
         if not SMB_AVAILABLE:
             logger.error(
                 "pysmb is not installed; cannot open an SMB session on port %s.",
-                DEFAULT_SMB_PORT,
+                self.port,
             )
             return False
         account, ntlm_domain = normalize_smb_identity(self.user, self.domain)
@@ -65,15 +67,16 @@ class SMBConnection:
                 is_direct_tcp=True,
             )
             authenticated = self.connection.connect(
-                self.host, DEFAULT_SMB_PORT, timeout=self.timeout
+                self.host, self.port, timeout=self.timeout
             )
             if not authenticated:
                 logger.error(
                     "SMB authentication failed for %s on %s:%s",
                     account,
                     self.host,
-                    DEFAULT_SMB_PORT,
+                    self.port,
                 )
+                self._reset_connection()
                 return False
             shares = self.connection.listShares()
             logger.info(f"Connected to SMB on {self.host} as {account}")
@@ -81,7 +84,17 @@ class SMBConnection:
             return True
         except Exception as e:
             logger.error(f"Failed to connect to SMB on {self.host}: {e}")
+            self._reset_connection()
             return False
+
+    def _reset_connection(self):
+        """Close and clear any partially initialized or failed SMB session."""
+        if self.connection:
+            try:
+                self.connection.close()
+            except Exception:
+                pass
+            self.connection = None
     
     def list_shares(self) -> List[str]:
         """List available SMB shares."""
@@ -155,7 +168,11 @@ class SMBConnection:
 
 def connect_cls(cls, host, user, password=None, domain="", lmhash="", nthash="", aesKey="", doKerberos=False, kdcHost=None, timeout=30, client_id=None, **kwargs):
     """Connect using SMB class."""
-    connection = SMBConnection(host, user, password, domain, timeout)
+    remote_name = kwargs.get("remote_name", "")
+    port = kwargs.get("port", DEFAULT_SMB_PORT)
+    connection = SMBConnection(
+        host, user, password, domain, timeout, remote_name=remote_name, port=port
+    )
     if connection.connect():
         return connection
     return None
@@ -166,7 +183,7 @@ class SMBConnector(BaseConnector):
     
     def __init__(self, host: str, user: str, password: str = None, 
                  domain: str = "", timeout: int = 30, client_id: str = None,
-                 remote_name: str = ""):
+                 remote_name: str = "", port: int = DEFAULT_SMB_PORT):
         self.host = host
         self.user = user
         self.password = password
@@ -174,6 +191,7 @@ class SMBConnector(BaseConnector):
         self.domain = domain
         self.client_id = client_id
         self.remote_name = remote_name
+        self.port = port
         self.smb_connection = None
     
     def connect(self) -> bool:
@@ -181,12 +199,30 @@ class SMBConnector(BaseConnector):
         try:
             self.smb_connection = SMBConnection(
                 self.host, self.user, self.password, 
-                self.domain, self.timeout, remote_name=self.remote_name
+                self.domain, self.timeout, remote_name=self.remote_name,
+                port=self.port,
             )
             return self.smb_connection.connect()
         except Exception as e:
             logger.error(f"Failed to establish SMB connection: {e}")
             return False
+
+    @classmethod
+    def connect_cls(cls, host, user, password=None, domain="", timeout=30,
+                    client_id=None, remote_name="", port=DEFAULT_SMB_PORT, **kwargs):
+        """Instantiate and connect an SMBConnector."""
+        instance = cls(
+            host=host,
+            user=user,
+            password=password,
+            domain=domain,
+            timeout=timeout,
+            client_id=client_id,
+            remote_name=remote_name,
+            port=port,
+        )
+        instance.connect()
+        return instance
     
     def disconnect(self):
         """Close SMB connection."""

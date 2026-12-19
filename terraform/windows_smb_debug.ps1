@@ -29,11 +29,11 @@ try {
         throw "Failed to start LanmanServer service"
     }
 
-    # 3. Configure SMB protocols (enable all for debugging)
+    # 3. Configure SMB protocols (SMB2/SMB3 are both controlled by EnableSMB2Protocol; enable SMB1 for debugging)
     Write-Log "Configuring SMB protocols for debugging..."
     Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force
-    Set-SmbServerConfiguration -EnableSMB3Protocol $true -Force
     Set-SmbServerConfiguration -EnableSMB1Protocol $true -Force  # Enable SMB1 for debugging
+    Set-SmbServerConfiguration -EncryptData $false -RejectUnencryptedAccess $false -Force  # Disable forced SMB3 encryption for test clients
 
     # 4. Create TestShare with OPEN permissions (for debugging)
     $sharePath = "C:\TestShare"
@@ -65,18 +65,16 @@ try {
     # 6. Configure SMB Security Settings (PERMISSIVE for debugging)
     Write-Log "Configuring SMB security settings for debugging..."
     Set-SmbServerConfiguration -RequireSecuritySignature $false -Force
-    Set-SmbServerConfiguration -EnableGuestAccess $true -Force  # Enable guest access for debugging
-    Set-SmbServerConfiguration -RestrictNullSessAccess $false -Force
-    Set-SmbServerConfiguration -RestrictNullSessPipes $false -Force
-    Set-SmbServerConfiguration -RestrictNullSessShares $false -Force
 
     # 7. Configure registry settings for anonymous access (for debugging)
     Write-Log "Configuring registry settings for debugging..."
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "RestrictNullSessAccess" -Value 0 -Type DWord -Force
-    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionShares" -Value "TestShare" -Type String -Force
-    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionPipes" -Value "spoolss" -Type String -Force
+    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionShares" -Value @("TestShare") -Type MultiString -Force
+    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "NullSessionPipes" -Value @("spoolss") -Type MultiString -Force
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "AutoShareWks" -Value 1 -Type DWord -Force
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\LanManServer\Parameters" -Name "AutoShareServer" -Value 1 -Type DWord -Force
+    # Allow remote administrative share access (C$, ADMIN$) for workgroup local Administrator
+    Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "LocalAccountTokenFilterPolicy" -Value 1 -Type DWord -Force
 
     # 8. Configure Local Security Policy for anonymous access (for debugging)
     Write-Log "Configuring local security policy for debugging..."
@@ -110,7 +108,7 @@ try {
     # 13. Output Diagnostics
     Write-Log "=== SMB Debug Setup Complete ==="
     Write-Log "SMB Server Configuration:"
-    Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, EnableSMB3Protocol, RequireSecuritySignature, EnableGuestAccess, RestrictNullSessAccess | Format-Table
+    Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol, EnableSMB2Protocol, RequireSecuritySignature, EncryptData, RejectUnencryptedAccess | Format-Table
     Write-Log "SMB Shares:"
     Get-SmbShare | Format-Table
     Write-Log "SMB Share Permissions:"

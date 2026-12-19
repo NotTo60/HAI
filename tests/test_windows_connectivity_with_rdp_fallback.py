@@ -14,8 +14,9 @@ import socket
 import subprocess
 import time
 import argparse
-from typing import Optional, Tuple
 import os
+import tempfile
+from typing import Optional, Tuple
 
 def check_port_connectivity(host: str, port: int, timeout: int = 5) -> bool:
     """Test if a port is reachable."""
@@ -141,6 +142,24 @@ def check_smb_connectivity(host: str, password: Optional[str] = None) -> bool:
     except Exception as e:
         print(f"❌ Guest SMB enumeration failed: {e}")
 
+    # Helper to run smbclient with a 0600 credentials file (no -W .)
+    def _run_smbclient_auth(clean_password: str, protocol: Optional[str] = None):
+        fd, auth_path = tempfile.mkstemp(prefix="hai_smb_auth_")
+        try:
+            os.chmod(auth_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as auth_file:
+                auth_file.write("username = Administrator\n")
+                auth_file.write(f"password = {clean_password}\n")
+            cmd = ["smbclient", "-L", f"//{host}/", "-A", auth_path, "-d", "0"]
+            if protocol:
+                cmd.extend(["-m", protocol])
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        finally:
+            try:
+                os.unlink(auth_path)
+            except OSError:
+                pass
+
     # Method 3: Try authenticated access if credentials available
     if password and password not in ["DECRYPTION_FAILED", "NO_PASSWORD_AVAILABLE", "NO_INSTANCE_FOUND"]:
         print("Testing authenticated SMB access...")
@@ -148,12 +167,7 @@ def check_smb_connectivity(host: str, password: Optional[str] = None) -> bool:
             # Clean the password
             clean_password = ''.join(c for c in password if c.isprintable())
             
-            result = subprocess.run(
-                ["smbclient", "-L", f"//{host}/", "-U", f"Administrator%{clean_password}", "-W", ".", "-d", "0"],
-                capture_output=True,
-                text=True,
-                timeout=15
-            )
+            result = _run_smbclient_auth(clean_password)
             
             if result.returncode == 0 and ("TestShare" in result.stdout or "C$" in result.stdout or "IPC$" in result.stdout):
                 print("✅ Authenticated SMB access successful")
@@ -178,12 +192,7 @@ def check_smb_connectivity(host: str, password: Optional[str] = None) -> bool:
         for protocol in ["SMB3", "SMB2", "NT1"]:
             try:
                 print(f"  Trying authenticated {protocol}")
-                result = subprocess.run(
-                    ["smbclient", "-L", f"//{host}/", "-U", f"Administrator%{clean_password}", "-m", protocol, "-W", ".", "-d", "0"],
-                    capture_output=True,
-                    text=True,
-                    timeout=15
-                )
+                result = _run_smbclient_auth(clean_password, protocol=protocol)
                 
                 if result.returncode == 0 and ("TestShare" in result.stdout or "C$" in result.stdout or "IPC$" in result.stdout):
                     print(f"✅ Authenticated SMB access successful using {protocol}")

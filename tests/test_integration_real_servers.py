@@ -34,6 +34,14 @@ def build_server_entry(prefix, method, os_type):
             password = os.environ[f"TEST_{prefix}_PASS"]
         ssh_key = None
     
+    if method in ("smb", "custom", "impacket"):
+        default_port = 445
+    elif method == "ftp":
+        default_port = 21
+    else:
+        default_port = 22
+    port = int(os.environ.get(f"TEST_{prefix}_PORT", default_port))
+
     return ServerEntry(
         hostname=f"{prefix.lower()}-test",
         ip=os.environ[f"TEST_{prefix}_HOST"],
@@ -43,13 +51,13 @@ def build_server_entry(prefix, method, os_type):
         password=password,
         ssh_key=ssh_key,
         connection_method=method,
-        port=int(os.environ.get(f"TEST_{prefix}_PORT", 22)),
+        port=port,
         active=True,
         grade="must-win",
         tool=None,
         os=os_type,
-        tunnel_routes=[TunnelRoute(name="direct", active=True, hops=[TunnelHop(ip=os.environ[f"TEST_{prefix}_HOST"], user=os.environ[f"TEST_{prefix}_USER"], method=method, port=int(os.environ.get(f"TEST_{prefix}_PORT", 22)))])],
-        file_transfer_protocol="sftp" if method == "ssh" else "smb",
+        tunnel_routes=[TunnelRoute(name="direct", active=True, hops=[TunnelHop(ip=os.environ[f"TEST_{prefix}_HOST"], user=os.environ[f"TEST_{prefix}_USER"], method=method, port=port)])],
+        file_transfer_protocol="sftp" if method == "ssh" else ("ftp" if method == "ftp" else "smb"),
         config=None
     )
 
@@ -68,13 +76,17 @@ skip_if_no_env = pytest.mark.skipif(
     reason="Real server credentials not set in environment"
 )
 
-def _test_file_transfer(conn, tmp_content=b"test123", remote_name="hai_test_file.txt", use_scp=False):
+def _test_file_transfer(conn, tmp_content=b"test123", remote_name="hai_test_file.txt", use_scp=False, remote_path=None):
     # Create a temp file to upload
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
         tmp.write(tmp_content)
         tmp.flush()
         local_path = tmp.name
-    remote_path = f"/tmp/{remote_name}"
+    if remote_path is None:
+        if hasattr(conn, "smb_connection") or (hasattr(conn, "connection") and not hasattr(conn, "client")):
+            remote_path = f"//{conn.host}/TestShare/{remote_name}"
+        else:
+            remote_path = f"/tmp/{remote_name}"
     # Upload
     assert upload_file(conn, local_path, remote_path, compress=False, use_scp=use_scp)
     # Download to a new temp file

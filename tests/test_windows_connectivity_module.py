@@ -116,16 +116,13 @@ class TestWindowsConnectivityTester:
         mock_process_success.stdout = "Sharename      Type      Comment\nC$             Disk      Default share"
         mock_process_success.stderr = ""
 
-        # Multiple failed attempts for anonymous/guest, then successful authenticated
-        mock_run.side_effect = [mock_process_fail] * 6 + [mock_process_success]
-
         server = ServerEntry(
             hostname="test-server",
             ip="192.168.1.100",
             dns="test.local",
             location="test",
-            user="Administrator",
-            password="testpass",
+            user=".\\Administrator",
+            password="test%pass",
             ssh_key=None,
             connection_method="smb",
             port=445,
@@ -133,14 +130,35 @@ class TestWindowsConnectivityTester:
             grade="important",
             tool="test",
             os="windows",
-            tunnel_routes=[]
+            tunnel_routes=[],
+            config={"domain": "192.168.1.100"},
         )
+
+        captured_auth = {}
+
+        def _capture_run(cmd, **kwargs):
+            if "-A" in cmd:
+                auth_path = cmd[cmd.index("-A") + 1]
+                with open(auth_path, "r", encoding="utf-8") as fh:
+                    captured_auth["content"] = fh.read()
+                captured_auth["path"] = auth_path
+                captured_auth["cmd"] = cmd
+                return mock_process_success
+            return mock_process_fail
+
+        mock_run.side_effect = _capture_run
 
         tester = WindowsConnectivityTester()
         result = tester.test_smb_connectivity(server)
 
         assert result["success"] is True
         assert result["details"]["access_method"] == "authenticated"
+        assert "-W" not in captured_auth["cmd"]
+        assert "username = Administrator\n" in captured_auth["content"]
+        assert "password = test%pass\n" in captured_auth["content"]
+        assert "domain =" not in captured_auth["content"]
+        import os
+        assert not os.path.exists(captured_auth["path"])
     
     @patch.object(WindowsConnectivityTester, 'test_port_connectivity')
     def test_test_smb_connectivity_port_failure(self, mock_port_test):

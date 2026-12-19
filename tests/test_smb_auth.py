@@ -250,3 +250,210 @@ def test_impacket_wrapper_keeps_explicit_workgroup(impacket_sessions):
     assert conn.login_args[:3] == ("Administrator", "secret", "WORKGROUP")
     assert wrapper.user == "Administrator"
     assert wrapper.domain == "WORKGROUP"
+
+
+def test_smb_connect_resets_connection_on_auth_failure(monkeypatch):
+    closed = []
+
+    class Rejecting(_FakePysmb):
+        def connect(self, ip, port=139, timeout=60):
+            return False
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(smb_connector, "SMBLibConnection", Rejecting)
+    monkeypatch.setattr(smb_connector, "SMB_AVAILABLE", True)
+    session = SMBConnection("10.0.0.5", "Administrator", "secret", port=4445)
+    assert session.connect() is False
+    assert session.connection is None
+    assert closed == [True]
+
+
+def test_smb_connect_resets_connection_on_list_shares_error(monkeypatch):
+    closed = []
+
+    class FailingShares(_FakePysmb):
+        def listShares(self):
+            raise RuntimeError("boom")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(smb_connector, "SMBLibConnection", FailingShares)
+    monkeypatch.setattr(smb_connector, "SMB_AVAILABLE", True)
+    session = SMBConnection("10.0.0.5", "Administrator", "secret")
+    assert session.connect() is False
+    assert session.connection is None
+    assert closed == [True]
+
+
+def test_smb_connector_connect_cls_forwards_remote_name_and_port(monkeypatch):
+    created = {}
+
+    def factory(*args, **kwargs):
+        conn = _FakePysmb(*args, **kwargs)
+        created["conn"] = conn
+        return conn
+
+    monkeypatch.setattr(smb_connector, "SMBLibConnection", factory)
+    monkeypatch.setattr(smb_connector, "SMB_AVAILABLE", True)
+
+    connector = smb_connector.SMBConnector.connect_cls(
+        host="10.0.0.9",
+        user="Administrator",
+        password="secret",
+        remote_name="WINBOX",
+        port=4445,
+        timeout=11,
+    )
+    assert connector.smb_connection is not None
+    assert created["conn"].remote_name == "WINBOX"
+    assert created["conn"].connect_args == ("10.0.0.9", 4445, 11)
+
+
+def test_impacket_connection_and_wrapper_honor_remote_name_and_port(impacket_sessions):
+    conn_obj = ImpacketConnection(
+        "10.1.2.4",
+        "Administrator",
+        "secret",
+        remote_name="APPHOST",
+        port=4445,
+        timeout=8,
+    )
+    assert conn_obj.connect() is True
+    assert impacket_sessions[-1].init["remoteName"] == "APPHOST"
+    assert impacket_sessions[-1].init["sess_port"] == 4445
+
+    wrapper = ImpacketWrapper(
+        host="10.1.2.5",
+        user="Administrator",
+        password="secret",
+        remote_name="DBHOST",
+        port=4446,
+    )
+    wrapper.connect()
+    assert impacket_sessions[-1].init["remoteName"] == "DBHOST"
+    assert impacket_sessions[-1].init["sess_port"] == 4446
+
+
+def test_file_transfer_impacket_uses_putfile_and_getfile():
+    from hai.core import file_transfer
+
+    calls = {}
+
+    class _FakeImpacketRaw:
+        def putFile(self, share, path, callback):
+            calls["put"] = (share, path, callback())
+
+        def getFile(self, share, path, callback):
+            calls["get"] = (share, path)
+            callback(b"downloaded-bytes")
+
+    class _FakeWrapper:
+        def __init__(self):
+            self.connection = _FakeImpacketRaw()
+
+    conn = _FakeWrapper()
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "src.txt"
+        dst = Path(tmp) / "dst.txt"
+        src.write_bytes(b"uploaded-bytes")
+
+        assert file_transfer.upload_file(
+            conn, str(src), r"\\10.0.0.5\TestShare\nested\a.txt", compress=False
+        )
+        assert file_transfer.download_file(
+            conn, r"//10.0.0.5/TestShare/nested/a.txt", str(dst), decompress=False
+        )
+        assert dst.read_bytes() == b"downloaded-bytes"
+
+    assert calls["put"] == ("TestShare", "/nested/a.txt", b"uploaded-bytes")
+    assert calls["get"] == ("TestShare", "/nested/a.txt")
+
+
+def test_tunnel_builder_supports_impacket_and_forwards_config(monkeypatch):
+    from hai.core.server_schema import ServerEntry, TunnelRoute
+    from hai.core.tunnel_builder import TunnelBuilder
+
+    built = []
+
+    class _FakeSMB:
+        def __init__(self, **kwargs):
+            built.append(("smb", kwargs))
+
+        def connect(self):
+            return True
+
+    class _FakeImp:
+        def __init__(self, **kwargs):
+            built.append(("impacket", kwargs))
+
+        def connect(self):
+            return True
+
+    monkeypatch.setattr("hai.core.tunnel_builder.SMBConnector", _FakeSMB)
+    monkeypatch.setattr("hai.core.tunnel_builder.ImpacketWrapper", _FakeImp)
+
+    route = TunnelRoute(name="direct", active=True)
+    smb_server = ServerEntry(
+        hostname="win-smb",
+        ip="10.0.0.10",
+        user="Administrator",
+        password="secret",
+        connection_method="smb",
+        port=445,
+        os="windows",
+        config={"domain": "WORKGROUP", "remote_name": "WINSMB"},
+    )
+    imp_server = ServerEntry(
+        hostname="win-imp",
+        ip="10.0.0.11",
+        user="Administrator",
+        password="secret",
+        connection_method="impacket",
+        port=445,
+        os="windows",
+        config={"domain": "WORKGROUP", "remote_name": "WINIMP"},
+    )
+    TunnelBuilder.build(smb_server, route)
+    TunnelBuilder.build(imp_server, route)
+
+    assert built[0][0] == "smb"
+    assert built[0][1]["domain"] == "WORKGROUP"
+    assert built[0][1]["remote_name"] == "WINSMB"
+    assert built[0][1]["port"] == 445
+
+    assert built[1][0] == "impacket"
+    assert built[1][1]["domain"] == "WORKGROUP"
+    assert built[1][1]["remote_name"] == "WINIMP"
+    assert built[1][1]["port"] == 445
+
+
+def test_windows_smb_scripts_and_shell_regressions():
+    repo_root = Path(__file__).resolve().parent.parent
+    invalid_flags = [
+        "-EnableSMB3Protocol",
+        "-EnableGuestAccess",
+        "-RestrictNullSessAccess",
+        "-RestrictNullSessPipes",
+        "-RestrictNullSessShares",
+    ]
+    for rel in (
+        "terraform/instances.tf",
+        "terraform/windows_smb_setup.ps1",
+        "terraform/windows_smb_debug.ps1",
+    ):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        for flag in invalid_flags:
+            assert flag not in text, f"{rel} still contains invalid flag {flag}"
+        assert "LocalAccountTokenFilterPolicy" in text, f"{rel} missing LocalAccountTokenFilterPolicy"
+        assert '-Type MultiString' in text, f"{rel} should use MultiString for NullSessionShares/Pipes"
+
+    smb_sh = (repo_root / "tests/test_windows_smb_connectivity.sh").read_text(encoding="utf-8")
+    smb_sh_code = "\n".join(
+        line for line in smb_sh.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "-W ." not in smb_sh_code
+    assert " -A " in smb_sh_code
+    assert "2>&1 >" not in smb_sh_code

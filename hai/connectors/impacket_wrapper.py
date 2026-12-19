@@ -4,12 +4,7 @@ Impacket Wrapper for HAI
 This module provides Impacket-based connectivity functionality for the HAI project.
 """
 
-import impacket
-from impacket.smbconnection import SMBConnection
-from impacket.dcerpc.v5 import rrp, scmr
-from impacket.dcerpc.v5.dtypes import NULL
-from impacket.dcerpc.v5.rpcrt import DCERPCException
-from impacket.dcerpc.v5 import transport
+import io
 from ..utils.logger import get_logger
 from .base_connector import BaseConnector
 from .smb_auth import normalize_smb_identity, smb_remote_name
@@ -17,6 +12,18 @@ from typing import Optional, Dict, Any
 from ..utils.constants import DEFAULT_SMB_PORT, DEFAULT_TIMEOUT
 
 logger = get_logger("impacket_wrapper")
+
+try:
+    from impacket.smbconnection import SMBConnection
+    from impacket.dcerpc.v5 import rrp, scmr
+    from impacket.dcerpc.v5.dtypes import NULL
+    from impacket.dcerpc.v5.rpcrt import DCERPCException
+    from impacket.dcerpc.v5 import transport
+    IMPACKET_AVAILABLE = True
+except ImportError:
+    SMBConnection = None
+    IMPACKET_AVAILABLE = False
+    logger.warning("Impacket not available, using placeholder functionality")
 
 
 def open_impacket_smb(
@@ -29,8 +36,9 @@ def open_impacket_smb(
     nthash="",
     aes_key="",
     remote_name="",
+    port=DEFAULT_SMB_PORT,
 ):
-    """Open an Impacket SMB session on TCP 445.
+    """Open an Impacket SMB session on TCP 445 (or configured port).
 
     The called name is not the target IP. A dotted name makes NTLMv2
     session setup fail against a workgroup host such as EC2 Windows.
@@ -38,7 +46,7 @@ def open_impacket_smb(
     account, ntlm_domain = normalize_smb_identity(user, domain)
     called_name = smb_remote_name(remote_name or host)
     connection = SMBConnection(
-        called_name, host, sess_port=DEFAULT_SMB_PORT, timeout=timeout
+        called_name, host, sess_port=port, timeout=timeout
     )
     secret = "" if password is None else password
     if lmhash and nthash:
@@ -49,28 +57,20 @@ def open_impacket_smb(
         connection.login(account, secret, ntlm_domain)
     return connection, account, ntlm_domain
 
-try:
-    from impacket.smbconnection import SMBConnection
-    from impacket.dcerpc.v5 import rrp, scmr
-    from impacket.dcerpc.v5.dtypes import NULL
-    from impacket.dcerpc.v5.rpcrt import DCERPCException
-    from impacket.dcerpc.v5 import transport
-    IMPACKET_AVAILABLE = True
-except ImportError:
-    IMPACKET_AVAILABLE = False
-    logger.warning("Impacket not available, using placeholder functionality")
-
 
 class ImpacketConnection:
     """Wrapper for Impacket-based connections."""
     
     def __init__(self, host: str, user: str, password: str = None, 
-                 domain: str = "", timeout: int = DEFAULT_TIMEOUT):
+                 domain: str = "", timeout: int = DEFAULT_TIMEOUT,
+                 remote_name: str = "", port: int = DEFAULT_SMB_PORT):
         self.host = host
         self.user = user
         self.password = password
         self.domain = domain
         self.timeout = timeout
+        self.remote_name = remote_name
+        self.port = port
         self.connection = None
     
     def connect(self) -> bool:
@@ -83,6 +83,8 @@ class ImpacketConnection:
                     self.password,
                     self.domain,
                     timeout=self.timeout,
+                    remote_name=self.remote_name,
+                    port=self.port,
                 )
                 logger.info(f"Connected to {self.host} as {self.user} using Impacket")
                 return True
@@ -136,13 +138,28 @@ class ImpacketConnection:
     def disconnect(self):
         """Close the connection."""
         if self.connection:
-            self.connection.close()
-            self.connection = None
+            try:
+                if hasattr(self.connection, "logoff"):
+                    self.connection.logoff()
+                else:
+                    self.connection.close()
+            except Exception as e:
+                logger.warning(f"Error closing Impacket connection: {e}")
+            finally:
+                self.connection = None
 
 
 def connect_cls(cls, host, user, password=None, domain="", lmhash="", nthash="", aesKey="", doKerberos=False, kdcHost=None, timeout=DEFAULT_TIMEOUT, client_id=None, **kwargs):
     """Connect using Impacket class."""
-    connection = ImpacketConnection(host, user, password, domain, timeout)
+    connection = ImpacketConnection(
+        host,
+        user,
+        password,
+        domain,
+        timeout,
+        remote_name=kwargs.get("remote_name", ""),
+        port=kwargs.get("port", DEFAULT_SMB_PORT),
+    )
     if connection.connect():
         return connection
     return None
@@ -162,6 +179,8 @@ class ImpacketWrapper(BaseConnector):
         kdcHost=None,
         timeout=DEFAULT_TIMEOUT,
         client_id=None,
+        remote_name="",
+        port=DEFAULT_SMB_PORT,
         **kwargs,
     ):
         self.host = host
@@ -175,6 +194,8 @@ class ImpacketWrapper(BaseConnector):
         self.kdcHost = kdcHost
         self.timeout = timeout
         self.client_id = client_id
+        self.remote_name = remote_name
+        self.port = port
         self.connection = None
         self.extra = kwargs
 
@@ -196,6 +217,8 @@ class ImpacketWrapper(BaseConnector):
                     lmhash=self.lmhash,
                     nthash=self.nthash,
                     aes_key=self.aesKey,
+                    remote_name=self.remote_name,
+                    port=self.port,
                 )
                 logger.info("Impacket connection established successfully.")
             except Exception as e:
@@ -254,9 +277,8 @@ class ImpacketWrapper(BaseConnector):
                     batch_content = f"@echo off\n{command}\n"
                     
                     # Upload batch file using SMB
-                    def file_callback(data):
-                        return batch_content.encode()
-                    self.connection.putFile("C$", temp_batch, file_callback)
+                    buffer = io.BytesIO(batch_content.encode())
+                    self.connection.putFile("C$", temp_batch, buffer.read)
                     
                     # Try to execute using WMI
                     try:

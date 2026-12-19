@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$TargetIP,
     [string]$Password
 )
@@ -152,7 +152,7 @@ if (-not $shareAccessible) {
 if (-not $shareAccessible) {
     Write-Host "Trying TestShare with different authentication methods..."
     
-    # Try with Administrator credentials if password provided
+    # Try with Administrator credentials if password provided using real SMB mapping
     if ($Password -and $Password -ne "DECRYPTION_FAILED" -and $Password -ne "NO_PASSWORD_AVAILABLE" -and $Password -ne "NO_INSTANCE_FOUND") {
         Write-Host "[DEBUG] Timestamp: $(Get-Date -Format o)"
         Write-Host "Attempting SMB access with Administrator credentials..."
@@ -161,34 +161,21 @@ if (-not $shareAccessible) {
         Write-Host "  User: Administrator"
         Write-Host "  Password is set (length: $($Password.Length))"
         Write-Host "  Domain: (default/empty)"
-        Write-Host "[DEBUG] Full command: New-PSSession -ComputerName $TargetIP -Credential <credential>"
-        try {
-            # Create credential object
-            $securePassword = ConvertTo-SecureString $Password -AsPlainText -Force
-            $credential = New-Object System.Management.Automation.PSCredential("Administrator", $securePassword)
-            
-            # Try to access shares with credentials
-            $testPath = "\\$TargetIP\TestShare"
-            $session = $null
-            $errorMsg = $null
+        foreach ($shareName in @("TestShare", "C$")) {
+            $remotePath = "\\$TargetIP\$shareName"
             try {
-                $session = New-PSSession -ComputerName $TargetIP -Credential $credential -ErrorAction Stop
+                Remove-SmbMapping -RemotePath $remotePath -Force -ErrorAction SilentlyContinue | Out-Null
+                New-SmbMapping -RemotePath $remotePath -UserName "Administrator" -Password $Password -ErrorAction Stop | Out-Null
+                if (Test-Path $remotePath -ErrorAction SilentlyContinue) {
+                    Write-Host "✅ Successfully authenticated and accessed $remotePath"
+                    $shareAccessible = $true
+                    Remove-SmbMapping -RemotePath $remotePath -Force -ErrorAction SilentlyContinue | Out-Null
+                    break
+                }
+                Remove-SmbMapping -RemotePath $remotePath -Force -ErrorAction SilentlyContinue | Out-Null
             } catch {
-                $errorMsg = $_
+                Write-Host "[DEBUG] SMB mapping failed for ${remotePath}: $_"
             }
-            if ($session) {
-                Write-Host "✅ Successfully connected with Administrator credentials"
-                Remove-PSSession $session
-                $shareAccessible = $true
-                Write-Host "[DEBUG] Result: Success"
-            } else {
-                Write-Host "Failed to connect with Administrator credentials"
-                Write-Host "[DEBUG] Result: Failure"
-                if ($errorMsg) { Write-Host "[DEBUG] Error: $errorMsg" }
-            }
-        } catch {
-            Write-Host "Administrator authentication failed: $_"
-            Write-Host "[DEBUG] Exception: $_"
         }
     }
     
@@ -211,43 +198,29 @@ if (-not $shareAccessible) {
     }
 }
 
-# Try with explicit domain/workgroup
-$usersToTry = @('Administrator', '.\\Administrator', 'WORKGROUP\\Administrator')
+# Try with explicit domain/workgroup using New-SmbMapping
+$usersToTry = @('Administrator', '.\Administrator', 'WORKGROUP\Administrator')
 $shareResults = @{}
-foreach ($user in $usersToTry) {
-    Write-Host "[DEBUG] Attempting SMB access as $user (no password)"
-    try {
-        $cred = New-Object System.Management.Automation.PSCredential($user, (ConvertTo-SecureString '' -AsPlainText -Force))
-        $testPath = "\\$TargetIP\C$"
-        $result = Test-Path $testPath -Credential $cred -ErrorAction SilentlyContinue
-        $shareResults["$user (no password)"] = $result
-        Write-Host "[DEBUG] $user (no password): $result"
-    } catch {
-        $shareResults["$user (no password)"] = $false
-        Write-Host "[DEBUG] $user (no password) exception: $_"
-    }
-}
-
-if ($Password) {
+if ($Password -and -not $shareAccessible) {
     foreach ($user in $usersToTry) {
-        Write-Host "[DEBUG] Attempting SMB access as $user (with password)"
+        Write-Host "[DEBUG] Attempting SMB mapping to C$ as $user"
+        $remotePath = "\\$TargetIP\C$"
         try {
-            $securePassword = ConvertTo-SecureString $Password -AsPlainText -Force
-            $cred = New-Object System.Management.Automation.PSCredential($user, $securePassword)
-            $testPath = "\\$TargetIP\C$"
-            $result = Test-Path $testPath -Credential $cred -ErrorAction SilentlyContinue
+            Remove-SmbMapping -RemotePath $remotePath -Force -ErrorAction SilentlyContinue | Out-Null
+            New-SmbMapping -RemotePath $remotePath -UserName $user -Password $Password -ErrorAction Stop | Out-Null
+            $result = Test-Path $remotePath -ErrorAction SilentlyContinue
             $shareResults["$user (with password)"] = $result
             Write-Host "[DEBUG] $user (with password): $result"
-            # Try file upload/download if access works
             if ($result) {
+                $shareAccessible = $true
                 $localFile = "$env:TEMP\smb_testfile.txt"
-                $remoteFile = "\\$TargetIP\C$\smb_testfile.txt"
+                $remoteFile = "$remotePath\smb_testfile.txt"
                 Set-Content -Path $localFile -Value "Test file from SMB test"
                 try {
-                    Copy-Item -Path $localFile -Destination $remoteFile -Credential $cred -ErrorAction Stop
+                    Copy-Item -Path $localFile -Destination $remoteFile -ErrorAction Stop
                     Write-Host "[DEBUG] File upload succeeded."
                     $downloaded = "$env:TEMP\smb_testfile_downloaded.txt"
-                    Copy-Item -Path $remoteFile -Destination $downloaded -Credential $cred -ErrorAction Stop
+                    Copy-Item -Path $remoteFile -Destination $downloaded -ErrorAction Stop
                     Write-Host "[DEBUG] File download succeeded."
                     if ((Get-Content $localFile) -eq (Get-Content $downloaded)) {
                         Write-Host "[DEBUG] File contents match."
@@ -259,6 +232,7 @@ if ($Password) {
                     Write-Host "[DEBUG] File upload/download failed: $_"
                 }
             }
+            Remove-SmbMapping -RemotePath $remotePath -Force -ErrorAction SilentlyContinue | Out-Null
         } catch {
             $shareResults["$user (with password)"] = $false
             Write-Host "[DEBUG] $user (with password) exception: $_"

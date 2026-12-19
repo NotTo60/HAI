@@ -22,6 +22,7 @@ from ..utils.constants import (
     MAX_FILE_SIZE,
     DEFAULT_COMPRESSION
 )
+from ..connectors.smb_auth import parse_smb_unc
 from ..utils.md5sum import md5sum
 from .server_schema import ServerEntry
 
@@ -142,49 +143,14 @@ def upload_file(conn, local_path, remote_path, compress=DEFAULT_COMPRESSION, use
         elif hasattr(conn, 'connection') and conn.connection:  # Impacket connection
             # Use Impacket for advanced Windows operations
             logger.info(f"Uploading via Impacket: {path_to_send} -> {remote_path}")
-            # Use Impacket's SMB file operations
-            if IMPACKET_AVAILABLE:
-                try:
-                    # Parse remote path for SMB share and file path
-                    if remote_path.startswith('//'):
-                        parts = remote_path[2:].split('/', 2)
-                        if len(parts) >= 2:
-                            share_name = parts[0]
-                            file_path = parts[1] if len(parts) > 1 else ''
-                        else:
-                            raise ValueError(f"Invalid SMB path format: {remote_path}")
-                    else:
-                        share_name = "C$"
-                        file_path = remote_path.lstrip('/')
-                    
-                    with open(path_to_send, 'rb') as f:
-                        conn.connection.storeFile(share_name, file_path, f.read())
-                    logger.info(f"File upload completed via Impacket: {path_to_send} -> {remote_path}")
-                except Exception as e:
-                    logger.error(f"Impacket upload failed: {e}")
-                    raise Exception(f"Impacket upload failed: {e}")
-            else:
-                # Use Impacket's SMB file operations for upload
-                try:
-                    # Parse remote path for SMB share and file path
-                    if remote_path.startswith('//'):
-                        parts = remote_path[2:].split('/', 2)
-                        if len(parts) >= 2:
-                            share_name = parts[0]
-                            file_path = parts[1] if len(parts) > 1 else ''
-                        else:
-                            raise ValueError(f"Invalid SMB path format: {remote_path}")
-                    else:
-                        share_name = "C$"
-                        file_path = remote_path.lstrip('/')
-                    
-                    # Upload file using Impacket's SMB operations
-                    with open(path_to_send, 'rb') as f:
-                        conn.connection.putFile(share_name, file_path, f.read())
-                    logger.info(f"File upload completed via Impacket: {path_to_send} -> {remote_path}")
-                except Exception as e:
-                    logger.error(f"Impacket upload failed: {e}")
-                    logger.info(f"File upload completed via Impacket (fallback): {path_to_send} -> {remote_path}")
+            try:
+                share_name, file_path = parse_smb_unc(remote_path)
+                with open(path_to_send, 'rb') as f:
+                    conn.connection.putFile(share_name, file_path, f.read)
+                logger.info(f"File upload completed via Impacket: {path_to_send} -> {remote_path}")
+            except Exception as e:
+                logger.error(f"Impacket upload failed: {e}")
+                raise Exception(f"Impacket upload failed: {e}")
             
         elif hasattr(conn, 'ftp_connection') and conn.ftp_connection:  # FTP connection
             # Use FTP for file upload
@@ -267,49 +233,14 @@ def download_file(conn, remote_path, local_path, decompress=DEFAULT_COMPRESSION,
         elif hasattr(conn, 'connection') and conn.connection:  # Impacket connection
             # Use Impacket for advanced Windows operations
             logger.info(f"Downloading via Impacket: {remote_path} -> {local_path}")
-            # Use Impacket's SMB file operations
-            if IMPACKET_AVAILABLE:
-                try:
-                    # Parse remote path for SMB share and file path
-                    if remote_path.startswith('//'):
-                        parts = remote_path[2:].split('/', 2)
-                        if len(parts) >= 2:
-                            share_name = parts[0]
-                            file_path = parts[1] if len(parts) > 1 else ''
-                        else:
-                            raise ValueError(f"Invalid SMB path format: {remote_path}")
-                    else:
-                        share_name = "C$"
-                        file_path = remote_path.lstrip('/')
-                    
-                    with open(local_path, 'wb') as f:
-                        f.write(conn.connection.retrieveFile(share_name, file_path))
-                    logger.info(f"File download completed via Impacket: {remote_path} -> {local_path}")
-                except Exception as e:
-                    logger.error(f"Impacket download failed: {e}")
-                    raise Exception(f"Impacket download failed: {e}")
-            else:
-                # Use Impacket's SMB file operations for download
-                try:
-                    # Parse remote path for SMB share and file path
-                    if remote_path.startswith('//'):
-                        parts = remote_path[2:].split('/', 2)
-                        if len(parts) >= 2:
-                            share_name = parts[0]
-                            file_path = parts[1] if len(parts) > 1 else ''
-                        else:
-                            raise ValueError(f"Invalid SMB path format: {remote_path}")
-                    else:
-                        share_name = "C$"
-                        file_path = remote_path.lstrip('/')
-                    
-                    # Download file using Impacket's SMB operations
-                    with open(local_path, 'wb') as f:
-                        f.write(conn.connection.retrieveFile(share_name, file_path))
-                    logger.info(f"File download completed via Impacket: {remote_path} -> {local_path}")
-                except Exception as e:
-                    logger.error(f"Impacket download failed: {e}")
-                    logger.info(f"File download completed via Impacket (fallback): {remote_path} -> {local_path}")
+            try:
+                share_name, file_path = parse_smb_unc(remote_path)
+                with open(local_path, 'wb') as f:
+                    conn.connection.getFile(share_name, file_path, f.write)
+                logger.info(f"File download completed via Impacket: {remote_path} -> {local_path}")
+            except Exception as e:
+                logger.error(f"Impacket download failed: {e}")
+                raise Exception(f"Impacket download failed: {e}")
             
         elif hasattr(conn, 'ftp_connection') and conn.ftp_connection:  # FTP connection
             # Use FTP for file download
@@ -385,7 +316,7 @@ def download_files(conn, remote_paths, local_dir, compress=DEFAULT_COMPRESSION):
             
             # Download the created tar file
             remote_tar = "/tmp/remote_bundle.tar.gz"
-            download_file(conn, remote_tar, tar_path, compress=False)
+            download_file(conn, remote_tar, tar_path, decompress=False)
             
             # Clean up remote tar file
             conn.exec_command(f"rm -f {remote_tar}")
@@ -419,7 +350,7 @@ def download_files(conn, remote_paths, local_dir, compress=DEFAULT_COMPRESSION):
             
             # Download the created tar file
             remote_tar = "/tmp/remote_bundle.tar.gz"
-            download_file(conn, remote_tar, tar_path, compress=False)
+            download_file(conn, remote_tar, tar_path, decompress=False)
             
             # Clean up remote tar file
             conn.exec_command(f"rm -f {remote_tar}")

@@ -36,9 +36,17 @@ fi
 # Test 3: Authenticated access (if password provided)
 if [ -n "$PASSWORD" ]; then
     echo "3. Testing authenticated access..."
-    if smbclient -L "//$TARGET_IP/" -U "Administrator%$PASSWORD" -d 0 2>/dev/null | grep -q "TestShare\|C\$"; then
+    AUTH_FILE=$(mktemp)
+    chmod 600 "$AUTH_FILE"
+    trap 'rm -f "$AUTH_FILE"' EXIT
+    {
+        printf 'username = Administrator\n'
+        printf 'password = %s\n' "$PASSWORD"
+    } > "$AUTH_FILE"
+    SMB_OUT=$(smbclient -L "//$TARGET_IP/" -A "$AUTH_FILE" -d 0 2>/dev/null)
+    if printf '%s\n' "$SMB_OUT" | grep -q "TestShare\|C\$"; then
         echo "   ✅ Authenticated access successful"
-        smbclient -L "//$TARGET_IP/" -U "Administrator%$PASSWORD" -d 0 2>/dev/null | grep -E "Sharename|TestShare|C\$"
+        printf '%s\n' "$SMB_OUT" | grep -E "Sharename|TestShare|C\$"
         exit 0
     else
         echo "   ❌ Authenticated access failed"

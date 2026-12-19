@@ -5,9 +5,12 @@ This module provides comprehensive Windows connectivity testing with RDP fallbac
 functionality, integrated into the HAI project structure.
 """
 
+import os
 import socket
 import subprocess
+import tempfile
 from typing import Optional, Dict, Any
+from ..connectors.smb_auth import normalize_smb_identity
 from ..utils.logger import get_logger
 from ..utils.constants import DEFAULT_TIMEOUT
 from ..core.server_schema import ServerEntry
@@ -36,6 +39,34 @@ class WindowsConnectivityTester:
         except Exception as e:
             self.logger.error(f"Error testing port {port} on {host}: {e}")
             return False
+
+    def _run_smbclient_authenticated(
+        self,
+        host: str,
+        user: str,
+        password: str,
+        domain: str = "",
+        protocol: Optional[str] = None,
+    ) -> subprocess.CompletedProcess:
+        """Run smbclient share listing using a 0600 credentials file (no -W .)."""
+        account, ntlm_domain = normalize_smb_identity(user, domain)
+        fd, auth_path = tempfile.mkstemp(prefix="hai_smb_auth_")
+        try:
+            os.chmod(auth_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as auth_file:
+                auth_file.write(f"username = {account}\n")
+                auth_file.write(f"password = {password}\n")
+                if ntlm_domain:
+                    auth_file.write(f"domain = {ntlm_domain}\n")
+            cmd = ["smbclient", "-L", f"//{host}/", "-A", auth_path, "-d", "0"]
+            if protocol:
+                cmd.extend(["-m", protocol])
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        finally:
+            try:
+                os.unlink(auth_path)
+            except OSError:
+                pass
 
     def test_smb_connectivity(self, server: ServerEntry) -> Dict[str, Any]:
         """Test SMB connectivity to a Windows server with multiple authentication methods."""
@@ -101,41 +132,37 @@ class WindowsConnectivityTester:
             # Method 3: Try authenticated access if credentials available
             if server.password and server.password not in ["DECRYPTION_FAILED", "NO_PASSWORD_AVAILABLE", "NO_INSTANCE_FOUND"]:
                 clean_password = ''.join(c for c in server.password if c.isprintable())
+                domain = (server.config or {}).get("domain", "")
 
-                # Try different authentication methods
-                auth_methods = [
-                    f"{server.user}%{clean_password}",
-                    f"{server.user}%{clean_password}",
-                    f"{server.user}%{clean_password}"
-                ]
+                try:
+                    process = self._run_smbclient_authenticated(
+                        server.ip, server.user, clean_password, domain=domain
+                    )
 
-                for auth_method in auth_methods:
-                    try:
-                        cmd = ["smbclient", "-L", f"//{server.ip}/", "-U", auth_method, "-W", ".", "-d", "0"]
-                        process = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                    if process.returncode == 0 and ("TestShare" in process.stdout or "C$" in process.stdout or "IPC$" in process.stdout):
+                        result["success"] = True
+                        result["details"]["access_method"] = "authenticated"
+                        result["details"]["shares"] = [
+                            line.strip() for line in process.stdout.split('\n')
+                            if "Sharename" in line or "TestShare" in line or "C$" in line or "IPC$" in line
+                        ]
+                        self.logger.info(f"SMB authenticated access successful to {server.hostname}")
+                        return result
+                except subprocess.TimeoutExpired:
+                    pass
+                except Exception:
+                    pass
 
-                        if process.returncode == 0 and ("TestShare" in process.stdout or "C$" in process.stdout or "IPC$" in process.stdout):
-                            result["success"] = True
-                            result["details"]["access_method"] = "authenticated"
-                            result["details"]["shares"] = [
-                                line.strip() for line in process.stdout.split('\n')
-                                if "Sharename" in line or "TestShare" in line or "C$" in line or "IPC$" in line
-                            ]
-                            self.logger.info(f"SMB authenticated access successful to {server.hostname}")
-                            return result
-                    except subprocess.TimeoutExpired:
-                        continue
-                    except Exception:
-                        continue
-
-            # Method 4: Try with different SMB protocol versions
-            if server.password and server.password not in ["DECRYPTION_FAILED", "NO_PASSWORD_AVAILABLE", "NO_INSTANCE_FOUND"]:
-                clean_password = ''.join(c for c in server.password if c.isprintable())
-
+                # Method 4: Try with different SMB protocol versions
                 for protocol in ["SMB3", "SMB2", "NT1"]:
                     try:
-                        cmd = ["smbclient", "-L", f"//{server.ip}/", "-U", f"{server.user}%{clean_password}", "-m", protocol, "-W", ".", "-d", "0"]
-                        process = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                        process = self._run_smbclient_authenticated(
+                            server.ip,
+                            server.user,
+                            clean_password,
+                            domain=domain,
+                            protocol=protocol,
+                        )
 
                         if process.returncode == 0 and ("TestShare" in process.stdout or "C$" in process.stdout or "IPC$" in process.stdout):
                             result["success"] = True
