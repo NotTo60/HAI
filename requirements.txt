@@ -15,7 +15,7 @@ bcrypt>=5.1.0
 pynacl>=1.0
 
 # Enhanced logging and state management
-structlog>=21.0
+structlog>=26.1.0
 colorama>=0.4.0
 
 # Dev & CI tools
