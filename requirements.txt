@@ -1,6 +1,6 @@
 # Core requirements
 pydantic>=1.10
-paramiko>=3.0
+paramiko>=5.1.0
 impacket>=0.10
 smbprotocol>=1.5
 pysmb>=1.2.15

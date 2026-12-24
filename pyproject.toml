@@ -26,7 +26,7 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=1.10",
-    "paramiko>=3.0",
+    "paramiko>=5.1.0",
     "impacket>=0.10",
     "pysmb>=1.2.15",
     "smbprotocol>=1.5",
