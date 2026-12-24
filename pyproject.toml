@@ -25,7 +25,7 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-    "pydantic>=1.10",
+    "pydantic>=2.14.4",
     "paramiko>=3.0",
     "impacket>=0.10",
     "pysmb>=1.2.15",
